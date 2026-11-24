@@ -1,0 +1,125 @@
+#include "planning_control/parking_planner.hpp"
+#include "planning_control/artificial_reference_nmpc.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+void Require(bool condition, const char* message) {
+  if (!condition) throw std::runtime_error(message);
+}
+}
+
+int main() {
+  using namespace planning_control;
+  const VehicleParameters vehicle;
+  Require(std::abs(vehicle.front_disc_offset() - 2.58775) < 1e-6,
+          "front disc offset does not match paper Eq. (12)");
+  Require(std::abs(vehicle.rear_disc_offset() - 0.24325) < 1e-6,
+          "rear disc offset does not match paper Eq. (12)");
+
+  OccupancyGrid map(100, 70, 0.25);
+  HybridAStarConfig search_config;
+  search_config.max_expansions = 50000;
+  HybridAStar search(map, vehicle, search_config);
+  const Pose2d start{3.0, 3.0, 0.0}, goal{18.0, 12.0, 0.5};
+  const auto coarse = search.plan(start, goal);
+  Require(coarse.success, "Hybrid A* failed in empty map");
+  Require(coarse.path.size() > 2, "Hybrid A* output is too short");
+  for (const auto& p : coarse.path)
+    Require(!map.vehicleCollision(p, vehicle), "Hybrid A* path collides");
+
+  TrajectoryOptimizerConfig optimizer_config;
+  optimizer_config.finite_elements = 8;
+  optimizer_config.max_outer_iterations = 1;
+  optimizer_config.max_inner_iterations = 20;
+  optimizer_config.penalty_weight = 1e5;  // quick smoke test; production default is Table I.
+  optimizer_config.corridor_limit = 2.0;
+  TrajectoryOptimizer optimizer(map, vehicle, optimizer_config);
+  Trajectory reference(9);
+  for (int i = 0; i <= 8; ++i) {
+    reference[static_cast<std::size_t>(i)].x = 3.0 + i;
+    reference[static_cast<std::size_t>(i)].y = 3.0;
+  }
+  const auto corridors = optimizer.buildCorridors(reference);
+  Require(corridors.size() == 8, "Algorithm 2 returned wrong corridor count");
+  for (const auto& c : corridors) {
+    Require(c.front.valid(), "invalid front-disc corridor");
+    Require(c.rear.valid(), "invalid rear-disc corridor");
+  }
+
+  PlanResult straight;
+  straight.success = true;
+  for (int i = 0; i <= 18; ++i) {
+    straight.path.push_back({3.0 + 0.5 * i, 3.0, 0.0});
+    straight.directions.push_back(1);
+  }
+  TrajectoryPoint initial, terminal;
+  initial.x = 3.0; initial.y = 3.0;
+  terminal.x = 12.0; terminal.y = 3.0;
+  optimizer_config.finite_elements = 10;
+  optimizer_config.max_outer_iterations = 2;
+  optimizer_config.max_inner_iterations = 100;
+  optimizer_config.penalty_weight = 1e7;
+  optimizer_config.infeasibility_tolerance = 1e-5;
+  TrajectoryOptimizer straight_optimizer(map, vehicle, optimizer_config);
+  const auto optimized = straight_optimizer.optimize(straight, initial, terminal);
+  Require(optimized.success, "paper OCP smoke test failed");
+  Require(optimized.converged, "Algorithm 3 did not reach epsilon_tol");
+  Require(std::isfinite(optimized.infeasibility) &&
+              optimized.infeasibility < optimizer_config.infeasibility_tolerance,
+          "reported infeasibility violates the configured tolerance");
+  Require(optimized.trajectory.size() == 11, "optimizer returned wrong knot count");
+  Require(std::abs(optimized.trajectory.front().x - initial.x) < 1e-9,
+          "initial boundary condition was not enforced");
+  Require(std::abs(optimized.trajectory.back().x - terminal.x) < 1e-9,
+          "terminal boundary condition was not enforced");
+  for (const auto& q : optimized.trajectory)
+    Require(!map.vehicleCollision(q.pose(), vehicle), "optimized trajectory collides");
+
+  // Paper Eq. (3): exact zero-order-hold discretization.
+  const Pose2d propagated = ArtificialReferenceNmpc::propagate(
+      {0.0, 0.0, 0.0}, {0.3, 0.1, 0.0}, 0.1);
+  Require(std::abs(propagated.x - 0.299995 * 0.1) < 2e-6,
+          "NMPC exact-discretization x update is wrong");
+  Require(std::abs(propagated.y - 0.00014999875) < 2e-6,
+          "NMPC exact-discretization y update is wrong");
+  Require(std::abs(propagated.theta - 0.01) < 1e-12,
+          "NMPC exact-discretization heading update is wrong");
+
+  // Problem (7) smoke test: actual and artificial sequences are optimized
+  // jointly and no terminal constraint is imposed.
+  ArtificialReferenceNmpcConfig nmpc_config;
+  nmpc_config.prediction_horizon = 4;
+  nmpc_config.max_iterations = 50;
+  ArtificialReferenceNmpc nmpc({}, vehicle, nmpc_config);
+  std::vector<NmpcReference> horizon(5);
+  for (std::size_t i = 0; i < horizon.size(); ++i) {
+    horizon[i].pose = {0.03 * static_cast<double>(i), 0.0, 0.0};
+    horizon[i].linear_velocity = i + 1 == horizon.size() ? 0.0 : 0.3;
+  }
+  const auto control_solution = nmpc.solve({0.0, 0.0, 0.0}, horizon);
+  Require(control_solution.success, "artificial-reference NMPC smoke test failed");
+  Require(control_solution.predicted_states.size() == horizon.size(),
+          "NMPC returned wrong predicted-state count");
+  Require(control_solution.artificial_references.size() == horizon.size(),
+          "NMPC returned wrong artificial-reference count");
+  Require(std::abs(control_solution.control.linear_velocity) <=
+              nmpc_config.max_linear_velocity + 1e-7,
+          "NMPC violated the paper's velocity bound");
+
+  ConvexObstacle distant_box;
+  distant_box.vertices = {{5.0, -1.0, 0.0}, {6.0, -1.0, 0.0},
+                          {6.0, 1.0, 0.0}, {5.0, 1.0, 0.0}};
+  nmpc_config.derivative_test = true;
+  ArtificialReferenceNmpc constrained_nmpc({distant_box}, vehicle, nmpc_config);
+  const auto constrained_solution = constrained_nmpc.solve({0.0, 0.0, 0.0}, horizon);
+  Require(constrained_solution.success,
+          "dual collision-constraint NMPC smoke test failed");
+  Require(constrained_solution.minimum_predicted_clearance >=
+              nmpc_config.safety_distance - 1e-4,
+          "NMPC predicted trajectory violated explicit clearance");
+  std::cout << "planning_control tests passed\n";
+  return 0;
+}

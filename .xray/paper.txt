@@ -1,0 +1,841 @@
+11820                                                                         IEEE TRANSACTIONS ON VEHICULAR TECHNOLOGY, VOL. 74, NO. 8, AUGUST 2025
+
+
+
+
+   Fast Optimization-Based Trajectory Planning With
+   Cumulative Key Constraints for Automated Parking
+             in Unstructured Environments
+              Zijun Guo , Yuanxin Wang , Huilong Yu , Member, IEEE, and Junqiang Xi , Member, IEEE
+
+
+   Abstract—The optimization problem for trajectory planning
+becomes intractable as the dimensions of collision avoidance con-
+straints increase. Existing methods either avoid unstructured en-
+vironments or use simplified constraints that sacrifice a portion of
+the solution space. To tackle the intractability while preserving the
+feasible region, we introduce trajectory planning with cumulative
+key constraints (TPCKC), with which we won first prize in the
+trajectory planning competition of automated parking (TPCAP).
+In the proposed method, only the violated vertex-to-polytope con-
+straints are treated as key constraints and added to a collision
+avoidance constraint set. Iteratively, an optimization problem with
+the constraint set is solved, and its solution is checked for new
+collisions. The cumulation of constraints ends when the solution,
+restricted by key constraints only, is collision-free. The proposed                Fig. 1. A simple example of unstructured parking environments (Case 11
+method is compared with three optimization-based representatives                   in [14]). The trajectory is planned with the method proposed in this work. Note
+on the TPCAP benchmarks. Practical real-time performance in all                    that the vehicle and obstacles in the visualization may overlap slightly due to
+tested cases, together with the highest success rate and trajectory                the existence of line width.
+quality, is achieved with the proposed method. Besides simulation,
+TPCKC is also validated in a real-world experiment on an electric
+chassis platform under environmental changes.
+                                                                                   are proposed to compute collision-free paths. However, these
+   Index Terms—Automated parking, motion planning, trajectory                      path planning techniques focus on feasibility instead of optimal-
+planning, obstacle avoidance, nonlinear programming.                               ity [9], resulting in coarse paths difficult for low-level controllers
+                                                                                   to follow. Aided by optimization, trajectory planning techniques
+                             I. INTRODUCTION                                       that generate not only paths but also corresponding vehicle states
+                                                                                   improve the drivability of the planning results [10], [11]. The
+A. Background                                                                      downside to optimization is higher computational time, mainly
+        OTION planning in autonomous driving serves as a                           due to the nonlinear constraints for boundary conditions, vehicle
+M       bridge between behavioral decision making and vehicle
+control [1], [2]. A typical application of motion planning is
+                                                                                   kinematics, and collision avoidance [12], [13].
+
+automated parking, the goal of which is to navigate the vehicle                    B. Related Works
+from its start pose to an end pose amid obstacles [3]. The
+parking environments are perceived as unstructured or poorly                          The methods for optimization-based trajectory planning in
+structured when the obstacles are cluttered [4] or irregularly                     unstructured environments can be roughly divided into two cat-
+placed [5], as illustrated in Fig. 1. These obstacles weaken the                   egories: methods that preserve the feasible region and methods
+road structures and narrow the drivable areas, which makes                         that sacrifice a portion of the feasible region.
+planning more challenging [6]. Confronted with unstructured                           In the first category, mixed integer problems or nonlinear
+environments, search-based [7] and sampling-based [8] methods                      constraints are formulated to describe collision avoidance ex-
+                                                                                   actly. In [15], the feasible region is divided into a sequence
+                                                                                   of convex polytopes, and a mixed integer linear programming
+   Received 13 May 2024; revised 7 January 2025; accepted 22 March 2025.
+Date of publication 31 March 2025; date of current version 15 August 2025. This    problem is formulated. One and a half minutes is required to
+work was supported by the National Natural Science Foundation of China under       solve in a 20-obstacle environment. With no integer variables, a
+Grant 52472444. The review of this article was coordinated by Dr. Ai-Chun          unified optimization method is proposed in [16] using triangle
+Pang. (Corresponding author: Huilong Yu.)
+   The authors are with the School of Mechanical Engineering, Beijing In-          area criterion. However, the calculation of area involves taking
+stitute of Technology, Beijing 100081, China (e-mail: zijun.guo@bit.edu.cn;        absolute values, which is non-differentiable and hard to solve.
+yuanxin.wang@bit.edu.cn; huilong.yu@bit.edu.cn; xijunqiang@bit.edu.cn).            To address this issue, a group of methods called Optimization-
+   This article has supplementary downloadable material available at
+https://doi.org/10.1109/TVT.2025.3555954, provided by the authors.                 Based Collision Avoidance (OBCA) [11], [17], [18] provides
+   Digital Object Identifier 10.1109/TVT.2025.3555954                              smooth formulations of distance and signed distance between
+      0018-9545 © 2025 IEEE. All rights reserved, including rights for text and data mining, and training of artificial intelligence and similar technologies.
+Personal use is permitted, but republication/redistribution requires IEEE permission. See https://www.ieee.org/publications/rights/index.html for more information.
+
+
+        Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+GUO et al.: FAST OPTIMIZATION-BASED TPCKC FOR AUTOMATED PARKING IN UNSTRUCTURED ENVIRONMENTS                                                              11821
+
+
+
+two convex sets aided by auxiliary dual variables. Problems
+of reverse and parallel parking with less than 5 regularized
+obstacles can be solved within seconds, which is perceived as
+real-time performance in practice. However, fast solving in un-
+structured environments still cannot be guaranteed, which owes
+to the intractability caused by the increased number of nonlinear
+constraints. Although different initialization strategies [19], [20]
+are proposed to alleviate the intractability, the planning time is
+still relatively high.
+   In the second category, the nonlinearity in collision avoidance
+constraints is reduced or transformed to convexity at the cost of a
+portion of the feasible region. To compensate for the cost, meth-
+ods in this category are usually iterative. The signed distance
+function is linearized, and a sequential convex optimization
+approach is adopted in [21] for the motion planning of a wide
+range of robots. Later, an iterative algorithm using the convex                 Fig. 2.   Illustration for the relationship of Section II, III, and IV.
+feasible set, a convex corridor from the start pose to the end
+pose, is proved to guarantee local minima and used on mobile
+robots [22]. Iteratively, a convex feasible set is found, and a                    In this work, we treat only violated constraints as key
+convex optimization problem is solved until convergence. The                    constraints. Suppose we solve for a time-optimal trajectory
+aforementioned corridor method is applied to automated parking                  around a search-based initial guess without considering obsta-
+in unstructured environments in [5], where the rectangular vehi-                cles, chances are that the solution is collision-free. If not, the
+cle is approximated by two disks and two box-like corridors                     collision information should be collected, and the corresponding
+are constructed at every iteration to restrict the disk centers                 constraints, i.e. key constraints, should be enforced. As new
+from collision with dilated obstacles. With the feasible region                 collisions may arise after the next problem-solving, the process
+truncated, the trajectory quality of the above methods can hardly               should iterate, and the key constraints should cumulate until
+surpass that of methods in the first category. In some tight cases,             the final solution becomes collision-free. A video for algorithm
+the above methods may fail due to the geometric approximation                   visualization is available in the supplementary material.
+of the vehicle shape. While these drawbacks are attributed to
+the corridor methods, the knowledge-based simplification of
+collision avoidance constraints seems promising. In [23], the                   D. Contributions
+vehicle is restricted to a convex collision-free region containing
+the end pose in the last period of the parking maneuver, resulting                 The contributions of this work are summarized as follows.
+in an easy-to-solve problem. Many extremely tight problems                         1) We formulate two kinds of vertex-to-polytope constraints
+considered infeasible by methods in the first category can be                         for collision avoidance to substitute the complete con-
+solved successfully. However, this method is not general and                          straints between two convex sets. The formulation is
+relies on prior knowledge.                                                            smooth, downscaled, and targeted at vertex intrusion.
+   The proposed method in this work, although iterative, belongs                   2) Instead of imposing all collision avoidance constraints,
+to the first category where the feasible region is preserved. Com-                    we only enforce key constraints in the optimization prob-
+pared with the previous ones in this category, our method solves                      lem. We show that the reduction of constraint dimensions
+significantly faster by enforcing fewer and simpler constraints                       improves both the computational speed and trajectory
+and generates trajectories of higher quality due to reduced                           quality.
+nonlinearity. Like the others in the first category, our method                    3) We propose a cumulative scheme, which is able to capture
+outperforms the general methods in the second category in                             key collision avoidance constraints in few iterations. The
+trajectory quality. The reasons have been discussed above.                            scheme is compared on 18 cases selected from the TPCAP
+                                                                                      benchmarks [14] and validated in a real-world experiment.
+
+C. Motivations
+   It is redundant to enforce collision avoidance constraints with              E. Organization
+every obstacle in the environment at every discrete time, as                       The remainder of this work is organized as follows. Section II
+faraway obstacles have no chance of collision. We take steps                    formulates the vertex-to-polytope collision avoidance con-
+further by arguing that 1) even in close vicinity, obstacles on                 straints. Section III describes the optimization problem compat-
+one side may be omitted when the vehicle tends to knock into                    ible with the proposed constraints and scheme in Sections II and
+those on the other side; 2) some vertex-to-polytope constraints                 IV. Section IV elaborates on the cumulative scheme to capture
+may be omitted when the chances of collision are slim. The                      key constraints. The relationship of Sections II, III, and IV are
+above arguments suggest that we impose only key constraints.                    depicted in Fig. 2. Section V performs experiments and analyzes
+But how to identify them?                                                       results. FInally, Section VI concludes this work.
+
+      Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+11822                                                                          IEEE TRANSACTIONS ON VEHICULAR TECHNOLOGY, VOL. 74, NO. 8, AUGUST 2025
+
+
+
+
+                                                                                    where q is a point in the convex polytope, A ∈ Rl×2 and b ∈ Rl
+                                                                                    are parameterized by the obstacle edges, and l corresponds
+                                                                                    to the number of edges. In this work,  and  are used to
+                                                                                    express element-wise inequalities ≤ and ≥, respectively, and
+                                                                                    0 represents a vector of zeros.
+                                                                                       For a given vehicle vertex p(x) ∈ R2 , where x represents the
+                                                                                    vehicle states, the distance between the vertex and the obstacle
+                                                                                    dist(p(x), O) is obtained by first finding a point q in the obstacle
+                                                                                    O that is closest to p(x), then calculating the distance between
+                                                                                    p(x) and q. Therefore, the distance is the optimal value of the
+                                                                                    following optimization problem [26, Section 8.1]:
+                                                                                                            min s
+                                                                                                                 q
+
+                                                                                                                 s.t. Aq  b
+                                                                                                                     p(x) − q = s,                          (2)
+
+                                                                                    where  ·  =  · 2 is the Euclidean norm, q is a point in the
+                                                                                    obstacle O, s is the vector connecting p(x) and q. The dual
+                                                                                    problem of (2) can be derived via Lagrangian duality. The
+                                                                                    Lagrange dual function is given by
+                                                                                                                                               
+                                                                                      g(λ, µ) = inf s + λ (Aq − b) + µ (p(x) − q − s)
+                                                                                                   s,q
+
+                                                                                               = − λ b + µ p(x)
+                                                                                                                            
+                                                                                                 + inf s − µ s + λ A − µ q ,                           (3)
+Fig. 3. Illustration for the change of collision avoidance constraints (top:                          s,q
+OBCA, bottom: V2P). A and B correspond to the formulations in Section II-A
+and Section II-B, respectively. The V2P constraints can be applied to any vertex.   where λ ∈ Rl , λ  0 and µ ∈ R2 are vectors of auxiliary dual
+Vertices in the figure are chosen for illustrative purposes.                        variables. For vector s, the function s − µ s is bounded
+                                                                                    below at zero when µ ≤ 1 [26, p.93], and for point q, the
+                                                                                    linear function (λ A − µ )q is bounded below only when
+               II. VERTEX-TO-POLYTOPE CONSTRAINTS                                   it is identically zero, i.e. µ = A λ. Therefore, (3) is further
+   In this section, two kinds of vertex-to-polytope (V2P) con-                      simplified as
+straints for collision avoidance are formulated, replacing the                                            
+                                                                                                            (Ap(x) − b) λ A λ ≤ 1
+complete constraints between two convex sets implemented                                      g(λ, µ) =                                          (4)
+in OBCA methods [11], [17], [18]. The change from OBCA                                                      −∞                otherwise.
+to V2P, illustrated in Fig. 3, is a simplification that enlarges                    Then we have the dual problem of (2):
+the feasible region. The reasons are twofold: 1) only vertex
+intrusion is considered, neglecting the overlapping of convex                                               max   (Ap(x) − b) λ
+                                                                                                             λ
+polytopes without vertex intrusion; 2) vertex intrusion can be                                                        
+tackled directly without redundancy, which makes it possible to                                              s.t. A λ ≤ 1
+leave out unnecessary constraints.
+                                                                                                                     λ  0.                                 (5)
+   The V2P formulation is applicable if the vehicle and obstacle
+shapes are known and can be approximated by polytopes. In                           Since O is a convex polytope with nonempty relative interior,
+practice, it can be achieved with sophisticated perception tech-                    strong duality holds. The optimal values of problems (2) and
+niques, e.g. point cloud segmentation and convex hull computa-                      (5) are identical and equal to the distance dist(p(x), O). Conse-
+tion [24]. The polytopes, if non-convex, should be decomposed                       quently, the collision avoidance constraint, i.e. dist(p(x), O) >
+into convex ones, e.g. by using [25]. In this work, it is assumed                   0, can now be concisely expressed using the dual vector λ as
+that all the obstacles are static.
+                                                                                             (Ap(x) − b) λ > 0, A λ ≤ 1, λ  0.                         (6)
+A. Constraints Between a Vehicle Vertex and an Obstacle
+                                                                                    B. Constraints Between an Obstacle Vertex and the Vehicle
+  Convex polytopes can be properly expressed using the half-
+space representation. A 2D convex-polytope obstacle with                               The formulation of a 2D convex-polytope vehicle involves
+nonempty relative interior is given by                                              rotation and translation from the origin, which is expressed as
+                                                                                                                                        
+                 O = q ∈ R2 : Aq  b ,                   (1)                               E = q ∈ R2 : q = R(x)q + t(x), Gq  g ,               (7)
+
+        Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+GUO et al.: FAST OPTIMIZATION-BASED TPCKC FOR AUTOMATED PARKING IN UNSTRUCTURED ENVIRONMENTS                                                                  11823
+
+
+
+                                                                                    obstacle point and the vehicle are formulated as
+                                                                                                                            
+                                                                                                 G R (x)(p − t(x)) − g λ > 0,
+                                                                                                                                                              (12)
+                                                                                                             G λ ≤ 1, λ  0.
+
+                                                                                                        III. PROBLEM FORMULATION
+                                                                                       The cost function and other necessary constraints are de-
+                                                                                    scribed in this section to formulate an optimization problem
+                                                                                    that is compatible with the V2P constraints in Section II and the
+                                                                                    cumulative scheme in Section IV.
+Fig. 4.    Schematics of vehicle geometry and state variables.
+                                                                                    A. Kinematic Constraints
+where q is a point in the original convex polytope, q is a point                       In parking maneuvers, vehicles are generally slow for safety
+in the convex polytope after rotation and translation, R(x) ∈                       concerns. With negligible wheel slip angles, the vehicle motion
+R2×2 and t(x) ∈ R2 respectively denote the rotation matrix and                      in low-speed (typically less than 5 m/s) scenarios can be fully
+the translation vector, both calculated from the vehicle states                     captured by the kinematic bicycle model [27], which is expressed
+x, G ∈ R4×2 and g ∈ R4 contain the parameters describing a                          in continuous time as
+                                                                                                               ⎡ ⎤ ⎡                  ⎤
+rectangle. When determining these parameters, if we place the                                                    Ẋ        v cos(Ψ )
+vehicle with its rear axle center at the origin and with zero yaw                                              ⎢ ⎥ ⎢                  ⎥
+                                                                                                               ⎢ Ẏ ⎥ ⎢ v sin(Ψ ) ⎥
+angle, we have                                                                                                 ⎢ ⎥ ⎢                  ⎥
+                                                                                               ẋ = f (x, u) = ⎢     ⎥ ⎢              ⎥
+                                                                                                               ⎢ Ψ̇ ⎥ = ⎢v tan(δ)/lw ⎥ ,        (13)
+                                                                                                             ⎢ ⎥ ⎢                  ⎥
+           1 0 −1 0                                                                                            ⎣ v̇ ⎦ ⎣        a      ⎦
+    G=                          , g = [lw + lf , lb , lr , lb ] , (8)
+           0 1 0 −1                                                                                               δ̇           ω
+
+where lw , lf , lr , and lb , depicted in Fig. 4, correspond to the                 where x = [X, Y, Ψ, v, δ] ∈ R5 and u = [a, ω] ∈ R2 are vec-
+wheelbase length, the front overhang length, the rear overhang                      tors of the state and input variables, (X, Y ), v, and a are the
+length, and half of the vehicle width, respectively. For a given                    global position and the magnitude of velocity and acceleration
+obstacle vertex p ∈ R2 , the optimization problem to solve for                      of the rear axle center, Ψ is the heading, δ and ω correspond to
+the distance dist(p, E) now becomes                                                 the steering angle of the front wheel and its angular velocity,
+                                                                                    respectively. The states in vector x are illustrated in Fig. 4.
+                      min s                                                          The implicit Euler method is adopted in this work for dis-
+                       q
+                                                                                    cretization. The states and inputs at time k, xk and uk , and the
+                        s.t. Gq  g                                                 states at the next discrete time xk+1 are related by
+                              p − R(x)q − t(x) = s.                         (9)                         xk+1 = xk + hf (xk+1 , uk ),                          (14)
+  Similar to Section II-A, the dual problem of (9) can be derived                   where h is the time step of discretization and is determined by
+by analyzing the Lagrange dual function:                                            T and N introduced in Section III-C.
+    g(λ, µ) = − λ g + µ (p − t(x))
+                                                                                B. Trust Region and Scaling
+              + inf s − µ s + λ G − µ R(x) q ,                                    To improve solving efficiency and avoid large deviations from
+                       s,q
+                                                                           (10)     the warm-start positions, the method of trust region is adopted.
+                                                                                    At time k, the vehicle position is limited by a bounding box, and
+where µ ≤ 1 and µ = R (x)G λ are required for the infi-                         other vehicle states are limited by their lower and upper bounds,
+mum to be bounded below. Because the rotational transform                           which are written as
+preserves the Euclidean norm, the first condition becomes                                        ⎡          ⎤ ⎡ ⎤ ⎡                     ⎤
+G λ ≤ 1. The dual problem is then written as                                                    XkWS − c        Xk          XkWS + c
+                                                                                                 ⎢ WS       ⎥ ⎢ ⎥ ⎢                     ⎥
+                                                                                              ⎢ Yk − c ⎥ ⎢ Yk ⎥ ⎢ YkWS + c ⎥
+                                                                                                 ⎢          ⎥ ⎢ ⎥ ⎢                     ⎥
+           max      G R (x)(p − t(x)) − g λ                                                     ⎢ Ψ        ⎥  ⎢ Ψk ⎥  ⎢ Ψ            ⎥,       (15)
+            λ                                                                                    ⎢          ⎥ ⎢ ⎥ ⎢                     ⎥
+                                                                                               ⎢          ⎥ ⎢ ⎥ ⎢                     ⎥
+                                                                                                 ⎣ −v ⎦ ⎣ vk ⎦ ⎣                  v     ⎦
+             s.t. G λ ≤ 1
+                                                                                                      −δ            δk            δ
+                        λ  0,                                             (11)
+                                                                                    where parameter c determines the size of the bounding box,
+which agrees with intuition: transform the obstacle point p                         (XkWS , YkWS ) is the position in warm-start states xWS
+                                                                                                                                         k  at time
+inversely and perform optimization with the original convex                         k, which is given more details in Section IV-A, the under-
+polytope defined by G and g. Here, λ ∈ R4 , λ  0 is the dual                       line and overline denotes the lower and upper bounds of the
+vector. Finally, the collision avoidance constraints between an                     corresponding variables. Note that in this work, Ψ and Ψ are
+
+          Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+11824                                                                         IEEE TRANSACTIONS ON VEHICULAR TECHNOLOGY, VOL. 74, NO. 8, AUGUST 2025
+
+
+
+set according to the headings of the start pose ΨS and end                         with states xk , denoted as pj (xk ) and given below:
+pose ΨF : Ψ = min(ΨS , ΨF ) − π, Ψ = max(ΨS , ΨF ) + π. The                                         
+above formulation is expressed succinctly as                                                         Xk + (lf + lw ) cos Ψk − lb sin Ψk
+                                                                                        p0 (xk ) =                                       ,
+                                                                                                      Yk + (lf + lw ) sin Ψk + lb cos Ψk
+                                                                                                    
+                     x(xWS
+                        k , c)  xk  x(xk , c).
+                                         WS
+                                                                          (16)
+                                                                                                     Xk + (lf + lw ) cos Ψk + lb sin Ψk
+                                                                                        p1 (xk ) =                                       ,
+                                                                                                      Yk + (lf + lw ) sin Ψk − lb cos Ψk
+The lower and upper bounds of the input variables can be found                                      
+in Section III-E.                                                                                    Xk − lr cos Ψk + lb sin Ψk
+   As scaling can be used to further accelerate convergence [28],                       p2 (xk ) =                                 ,
+                                                                                                      Yk − lr sin Ψk − lb cos Ψk
+both the states and inputs are scaled based on their value ranges.                                  
+Specifically, the scale factors for states sx = [c, c, π, v, δ] and                                 Xk − lr cos Ψk − lb sin Ψk
+the scale factors for inputs su = [a, ω] .                                             p3 (xk ) =                                 ,                        (19)
+                                                                                                      Yk − lr sin Ψk + lb cos Ψk
+                                                                                   where j = {0, 1, 2, 3} denotes the front left, front right, rear
+C. Cost Function                                                                   right, and rear left vertex, respectively.
+    The cost function or objective function J ∈ R is designed to                      For V2P type B, XkB = {. . . , (i, j, m), . . .}, with i and j for
+minimize maneuver time T , improve passenger comfort a2 +                          the jth vertex of the ith obstacle, denoted as pij , k for xk , and
+v 2 ω 2 [29], and decrease steering effort δ 2 . Collision avoidance               m for λm .
+is treated as hard constraints and not incorporated into J. The
+cost function is written as                                                        E. Optimization Problem
+                                                                                      Navigating from the start states xS to the end states xF ,
+                         T
+                                                                               the trajectory planning problem is formulated as a nonlinear
+        J = w1 T +                 w2 a2 + v 2 ω 2 + w3 δ 2 dt,           (17)     programming problem by combining (6), (12), (14), (16), and
+                         t=0
+                                                                                   (18). The problem features high-order cost function and non-
+                                                                                   linear constraints (nonlinearity due to the presence of trigono-
+where scalars w1 , w2 , and w3 are corresponding weights.
+                                                                                   metric functions in kinematic constraints and the rotation matrix
+   The Lagrangian, i.e. the integration term, is discretized using
+                                                                                   R(xk )). The problem is formulated as
+the explicit Euler method. Therefore, the cost function can be
+reformulated as                                                                        min        J(T, X, U )
+                                                                                     T,X,U ,Λ
+
+                                    N
+                                     −1
+                                                                                        s.t. x0 = xS , xN = xF
+   J(T, X, U ) = w1 T +                        w2 a2k + vk2 ωk2 + w3 δk2 h,
+                                                                                                  ∀ k ∈ {0, . . . , N − 1} :
+                                     k=0
+                                                             (18)                                    xk+1 = xk + hf (xk+1 , uk ), u  uk  u
+where h = T /N is a variable derived from T , N denotes
+the number of input vectors, X = [x0 , . . . , xN ] and U =                                      ∀ k ∈ {1, . . . , N − 1} :
+[u0 , . . . , uN −1 ] are the aggregation of the state and input                                    x(xWS
+                                                                                                        k , c)  xk  x(xk , c)
+                                                                                                                         WS
+vectors over the entire parking maneuver. The value of N is
+assigned at warm-start in Section IV-A.                                                              ∀ (i, j, m) ∈ XkA :
+
+                                                                                                        (Ai pj (xk ) − bi ) λm > 0,
+D. Collision Avoidance Constraint Set                                                                  A
+                                                                                                         i λm  ≤ 1, λm  0
+   The collision avoidance constraint set at time k, denoted
+                                                                                                     ∀ (i, j, m) ∈ XkB :
+as Xk , consists of two subsets XkA and XkB , correspond-
+ing to the V2P constraints formulated in Section II-A (V2P                                                                          
+                                                                                                         G R (xk )(pij − t(xk )) − g λm > 0,
+type A) and II-B (V2P type B), respectively. The aggre-
+gation of the set and subsets over the parking maneu-                                                  G λm  ≤ 1, λm  0,
+ver are denoted as follows: X = [X1 , . . . , XN −1 ] , X A =                                                                                 (20)
+[X1A , . . . , XNA−1 ] , and X B = [X1B , . . . , XNB−1 ] . No collision         where constraints with > 0 are implemented as ≥ 10−6 in
+avoidance constraints are imposed on the first and last discrete                   solvers, Λ = [λ0 , . . . , λM −1 ] is the aggregation of M dual
+time.                                                                              vectors, u = [−a, −ω] and u = [a, ω] are the lower and
+   The subsets contain different index information that is used                    upper bounds of the input vector, the rotation matrix R(xk )
+to specify obstacles, obstacle vertices, and vehicle vertices.                     and the translation vector t(xk ) are expressed as
+For V2P type A, XkA = {. . . , (i, j, m), . . .}, with i for the ith                                                                 
+obstacle in the environment, denoted as Ai and bi , m for the                                       cos Ψk − sin Ψk                     Xk
+                                                                                        R(xk ) =                           , t(xk ) =       .  (21)
+mth dual vector λm , j and k for the jth vertex of the vehicle                                       sin Ψk      cos Ψk                 Yk
+
+        Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+GUO et al.: FAST OPTIMIZATION-BASED TPCKC FOR AUTOMATED PARKING IN UNSTRUCTURED ENVIRONMENTS                                                                11825
+
+
+
+    IV. TRAJECTORY PLANNING WITH CUMULATIVE KEY
+                                                                                   Algorithm 1: Trajectory Planning With Cumulative Key
+                    CONSTRAINTS
+                                                                                   Constraints (TPCKC).
+A. Warm-Start Strategies                                                            1: Xk ←k ∅, c ← c1 , ΛWS ← [∅], ΛSOCP ← [∅], iter =
+   Search-based initialization using Hybrid A [7] (HA) is                              0, T WS ← T HA , X WS ← X HA , U WS ← U HA ;
+adopted in this work. The resultant path is then segmented                          2: T opt , X opt , U opt ← solve (20);         The first problem
+based on driving directions, i.e. straight or reverse. For each                     3: while True do
+path segment, we calculate the trapezoidal velocity profile [30],                   4:    iter = iter + 1
+which is time-optimal under acceleration and velocity bounds,                       5:    if X opt is not collision-free then
+and resample the path evenly in time using spline interpolation.                    6:       Collect the collision info. to a new set X  ;
+The time interval for resampling is denoted as hr , and N is the                    7:       Use Algorithm 2 to propagate X  ;
+number of time intervals. After resampling, the initial guess for                   8:       if iter > 1 then
+maneuver time T HA = hr N . At discrete time k, Xk , Yk , Ψk , vk ,                 9:          T WS ← T opt , X WS ← X opt , U WS ← U opt ;
+and ak can be initialized using the above method. The remaining                    10:       else
+δk and ωk are initialized with zeros, as steering-related variables                11:          T WS ← T HA , X WS ← X HA , U WS ← U HA ;
+are not determinative [4]. The aggregation of the above initial                    12:       end if
+guesses are denoted as X HA and U HA .                                             13:       Initialize Λ with (22) and append to ΛSOCP ;
+   The warm-start for (20) are denoted as T WS , X WS , U WS , and                 14:       Xk ←k Xk ∪ Xk , c ← c2 , ΛWS ← ΛSOCP ;
+Λ . All variables except the dual get the warm-start values
+  WS                                                                               15:       T opt , X opt , U opt ← solve (20)
+either from the search-based initialization or from the previous                                                              Intermediate problems
+solution, denoted as T opt , X opt , and U opt . The choice of warm-               16:    else
+start values in each iteration is described in the next subsection.                17:       c ← c3 , T WS ← T opt , X WS ← X opt , U WS ← U opt
+   The dual Λ can be warm-started by solving a second-order                        18:       T opt , X opt , U opt ← solve (20);
+cone program (SOCP) originated from (5) and (11). All the dual                                                             The final problem (trial)
+variables are initialized only once to improve performance. In                     19:       if X opt is collision-free then
+every iteration, only the newly introduced dual variables Λ                       20:          return T opt , X opt , U opt ;    The final solution
+are optimized with the current warm-start states X WS . The                        21:       end if
+optimized dual variables are stored in a list denoted as ΛSOCP .                   22:    end if
+The SOCP is given as                                                               23:    if problem-solving fails in Line 15 or 18 then
+                                                                                   24:       return fatal flag;
+          N
+           −1                                                                    25:    end if
+                                             
+   max
+    
+                         (Ai pj (xws
+                                  k ) − b i ) λm +                                 26: end while
+    Λ
+           k=1 (i,j,m)
+                ∈XkA
+
+          N
+           −1                                                                   Algorithm 2: Propagation of Constraints.
+                                                                   
+                          G R (xws
+                                 k )(pij − t(xk )) − g
+                                              ws
+                                                                        λm          1: Make a copy of X as Y
+           k=1 (i,j,m)                                                              2: for k ∈ {1, . . . , N − 1} do
+                ∈XkB                                                               3:    for i ∈ {−np , . . . , np } \ {0} do
+    s.t. ∀ k ∈ {1, . . . , N − 1} :                                                 4:      if 1 ≤ k + i ≤ N − 1 then
+                                                                                    5:         Yk ← Yk ∪ Xk+i
+            ∀ (i, j, m) ∈ XkA : A
+                                   i λm  ≤ 1, λm  0                               6:      end if
+                                                                                    7:    end for
+            ∀ (i, j, m) ∈ XkB : G λm  ≤ 1, λm  0,                              8: end for
+                                                         (22)                       9: Finish propagation with X ← Y
+where X  is a new collision avoidance constraint set with its
+subsets at time k denoted as XkA and XkB .
+
+                                                                                  X HA , and U HA . This is because the solution to the first problem
+B. Cumulative Scheme                                                              tends to be either collision-free or severely collided, the latter
+   The method of TPCKC to solve the automated parking prob-                       being unfit for warm-start. All the other problems in the loop
+lem in unstructured environments is summarized in Algorithm 1.                    are warm-started with the solution to the previous problem.
+Symbol ←k represents the value assignment for every possible                      The loop breaks when 1) the final solution is collision-free; 2)
+k. A video for algorithm visualization is available in the supple-                one intermediate problem-solving fails. The second condition
+mentary material.                                                                 happens only in extremely tight cases. Adjustments to handle
+   With an empty collision avoidance constraint set, the first                    this condition are discussed in Section V-D.
+problem is warm-started with the search-based initialization.                        In the loop, if the previous solution is collision-free, the prob-
+If its solution is not collision-free, then the next problem, i.e.                lem is solved again based on that solution. This step, i.e. the final
+the first intermediate problem, is still warm-started with T HA ,                 problem (trial), is necessary as we find that better warm-start and
+
+        Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+11826                                                                        IEEE TRANSACTIONS ON VEHICULAR TECHNOLOGY, VOL. 74, NO. 8, AUGUST 2025
+
+
+
+                                 TABLE I
+                 PARAMETRIC SETTINGS ON ALL TESTED CASES
+
+
+
+
+adjusted trust region may lead to improved trajectory quality.
+                                                                                   Fig. 5. Simulation result and TPCKC visualization of Case 20 (underground
+If the solution of this step is not collision-free, which rarely                   mine scenario).
+happens in practice if we shrink the trust region so that c3 < c2 ,
+the loop continues until another final problem (trial) is solved
+without collision.
+   If collisions are detected in the previous solution, then the
+corresponding constraints are enforced. The detection of col-
+lisions, i.e. violation of constraints, is simple. For V2P type
+A, the jth vertex of the vehicle at time k collides with the
+ith obstacle if Ai pj (xopt
+                         k )  bi . For V2P type B, the jth ver-
+tex of the ith obstacle collides with the vehicle at time k if
+G[R (xopt               opt
+           k )(pij − t(xk ))]  g. The method of k-d tree can
+be used for potential speedup.
+   We notice that if constraints are imposed only on the discrete
+                                                                                   Fig. 6. States and inputs plot for the final solution of Case 20 with states in
+time when a collision is detected, k for example, then in the next                 blue and inputs in red. The vehicle positions and headings, which have been
+solution, a collision may arise at time k + 1 or k − 1. Therefore,                 visualized in Fig. 5, are not included in this plot.
+the propagation of constraints is introduced in Algorithm 2. All
+the collision avoidance constraints are propagated across time,
+which means that the states in a time interval before and after                    solve them properly, which is beyond the scope of this work.
+the collision are also constrained. The time interval is denoted                   Specially, Case 7 can be solved by [23] on the basis of prior
+as hp , and np = round(hp /hr ).                                                   knowledge. We refer the readers to the benchmark paper [14]
+                                                                                   for an overview of all cases.
+                                                                                      The parameters used in all tested cases are listed in Table I,
+           V. EXPERIMENTAL RESULTS AND DISCUSSIONS
+                                                                                   with the last three rows for TPCKC. All the other parameters in
+A. Simulation Setup                                                                Table I are stipulated in the competition rules1 of TPCAP, and
+   Simulations were implemented in Python and executed on                          we keep their values in the simulation.
+an i9-12900KF CPU with 64 GB RAM. OpenBLAS is used
+with the maximum number of threads set to 1. The symbolic                          B. A Close Look At Case 20
+framework for numeric optimization CasADi [31] with the                               Case 20 (underground mine scenario) is chosen because it
+primal-dual interior point solver IPOPT [32] and the linear solver                 best illustrates the proposed method. The planned trajectory
+HSL_MA97 [33] is used to solve the optimization problem                            is exhibited in Figs. 5 and 6, and the method of TPCKC is
+(20). The modeling language for convex optimization problems                       visualized in Fig. 5. Based on the visualization, the following
+CVXPY [34] with the lightweight conic solver ECOS [35] is                          should be noted.
+used to solve the SOCP (22).                                                          1) Non-convex obstacles are divided into convex ones.
+   The benchmarks for automated parking in unstructured envi-                         2) The bounds on the state and input variables are met.
+ronments TPCAP [14] is used to validate the proposed method                           3) Vertex intrusion is prevented successfully by the two kinds
+and perform comparisons. 18 cases are selected from a total of                           of V2P constraints.
+20, omitting Case 7 and Case 19. The two cases are omitted for
+the same reason: an initialization better than HA is needed to                       1 https://tpcap.github.io/benchmarks/
+
+
+
+
+        Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+GUO et al.: FAST OPTIMIZATION-BASED TPCKC FOR AUTOMATED PARKING IN UNSTRUCTURED ENVIRONMENTS                                                                 11827
+
+
+
+
+Fig. 7. CPU time of TPCKC on each tested case. If there is more than one           Fig. 8. Comparison of collision avoidance constraint dimensions of OBCA
+intermediate problem, horizontal line segments in white are used for separation.   and TPCKC on each tested case. All pertinent equality and inequality constraints
+                                                                                   are taken into account: for OBCA, each combination of vehicle and obstacle
+                                                                                   requires 4 + l + 4 dimensions of constraints, where l is the number of obstacle
+                                                                                   edges; for TPCKC, each combination of vertex and polytope requires 2 + l (V2P
+   4) Due to resampling, the planned trajectory of TPCKC is                        type A) or 2 + 4 (V2P type B) dimensions of constraints, where l is the number
+      fine-grained with N = 396 in Case 20. Therefore, the                         of polytope edges. The dimensions of TPCKC constraints are counted based on
+                                                                                   the final problem.
+      issue of potential violation of constraints between sampled
+      points has been mitigated. For techniques to guarantee
+      continuous-time trajectory safety, we refer the readers                         1) Practical real-time performance is achieved if we define
+      to [21] and [36].                                                                  it as solving with success in less than 5 s, as TPCKC
+   5) We assume that the obstacle or vehicle shapes have already                         completes with 0.03 s minimum, 2.41 s maximum, and
+      been dilated with a safety distance. Therefore, no further                         0.61 s in average.
+      dilation is performed, and in the planned trajectory, the                       2) The efficiency of TPCKC to capture key constraints is
+      gaps between the vehicle and obstacles can be tiny. Ob-                            proved. All tested cases are solved in no more than 4
+      jects in the visualization may overlap slightly due to the                         iterations, i.e. 3 times of collection of constraints, and all
+      existence of line width.                                                           the final problems (trial) are solved without collision. In
+   6) TPCKC is able to capture key constraints and omit                                  other words, all tested cases are solved at most 5 times (3
+      the irrelevant. At the time when the driving direction                             with collision and 2 collision-free, i.e. Cases 4, 10, 13, 15,
+      switches, no collision avoidance constraints are enforced                          and 16) and at least twice (the first and the final, i.e. Cases
+      even though obstacles exist in close vicinity. Also, when                          5 and 17).
+      turning, only one side is constrained for the vehicle and                       3) The first problem, i.e. trajectory planning without col-
+      obstacles.                                                                         lision avoidance constraints in a trust region, is fast in
+   7) Only one intermediate problem-solving is needed in Case                            all tested cases. Then the computational time of subse-
+      20, which means that the key constraints are fully captured                        quent problems varies. The variance seems to be related
+      using the first solution. In the prescribed trust region, the                      to how tight the problem is, i.e. environment-sensitive.
+      first solution naturally bends toward a number of obstacles,                       For instance, Cases 9 and 10, where both sides of the
+      from which the collision information is collected.                                 vehicle are constrained at tight bottlenecks, require the
+   8) Due to the use of maneuver time and its relatively high                            most computational time.
+      weight in the cost function, the velocity profile of the                        4) Compared to OBCA, the collision avoidance constraint
+      planned trajectory closely resembles the trapezoidal ve-                           dimensions of TPCKC decrease in all tested cases, which
+      locity profile, which is used in the resampling of HA result                       shows the effectiveness of TPCKC in reducing constraints
+      in Section IV-A.                                                                   and simplifying problems. The decrease is significant in
+                                                                                         some cases where the obstacles are more cluttered, i.e.
+                                                                                         Cases 4, 5, 6, 16, 17, 18, and 20, and relatively small in
+C. Analysis of All Tested Cases                                                          some others where the obstacles are more regularized, i.e.
+                                                                                         Cases 1, 2, 3, 8, 9, 13, 14, and 15. Note that in Cases 5
+   The visualization of planned trajectories in all tested cases is
+                                                                                         and 17, the dimensions of collision avoidance constraints
+available at https://github.com/Easy121/visTPCKC. The com-
+                                                                                         are zero, which means that in these cases, the trajectory
+putational time of TPCKC, plotted in Fig. 7, is evaluated by
+                                                                                         planning without collision avoidance constraints in a trust
+summing the IPOPT CPU time consumed on all the problems
+                                                                                         region is sufficient to generate a collision-free result.
+in Algorithm 1, i.e. the first problem, intermediate problems,
+and the final problem. The dimensions of collision avoidance
+constraints for OBCA (all constraints between convex sets) and                     D. Influences of Parameters
+TPCKC (cumulated V2P constraints) are compared in Fig. 8.                             There are 5 parameters for TPCKC, 2 related to the time
+From the two figures, the overall performance of TPCKC is                          interval: hr and hp , and 3 related to the trust region: c1 , c2 ,
+analyzed as follows.                                                               and c3 . All these parameters should be larger than 0.
+
+       Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+11828                                                                        IEEE TRANSACTIONS ON VEHICULAR TECHNOLOGY, VOL. 74, NO. 8, AUGUST 2025
+
+
+
+                                TABLE II                                           speedup. This makes TDR-OBCA the only method that is not
+                         A SUMMARY OF COMPARISONS
+                                                                                   time-optimal. The corridor method, as described in Section I-B,
+                                                                                   belongs to the second category that sacrifices a portion of the
+                                                                                   feasible region. Similar to TPCKC, the corridor method is
+                                                                                   iterative.
+                                                                                      For the sake of fairness, we try our best to align the initial-
+                                                                                   ization strategies of the four methods and reserve differences
+                                                                                   when necessary. HA is used as the search-based initialization for
+                                                                                   H-OBCA, TDR-OBCA, and TPCKC, while an improved HA,
+                                                                                   FTHA, is used for the corridor method as they are bonded in [5].
+                                                                                   All the search-based results are resampled using the method de-
+                                                                                   scribed in Section IV-A and the same parameter hr . This causes
+                                                                                   the corridor method to deteriorate, as in [5], N is set to 50 for
+                                                                                   all cases and the CPU time averages 0.91 s. The choice of solver
+                                                                                   for trajectory planning is the same for all the methods (IPOPT
+                                                                                   with HSL_MA97) since it has been tested to be the best for all.
+                                                                                   For initializing the dual variables, IPOPT is used for H-OBCA
+                                                                                   and TDR-OBCA. A faster dual initialization strategy proposed
+   The time interval for resampling, hr , determines how fine
+                                                                                   along with TDR-OBCA is not used because the initialization
+the planned trajectory is. Smaller hr leads to larger N , which
+                                                                                   process is not timed for comparisons. The basic cost function
+increases the computational time but smooths the trajectory.
+                                                                                   and corresponding weights are identical for all the methods. In
+Additionally, for extremely tight cases, decreasing hr helps to
+                                                                                   TDR-OBCA and the corridor method, cost terms converted from
+solve successfully as vehicles need more delicate maneuvers to
+                                                                                   constraints are added. In H-OBCA, TDR-OBCA, and TPCKC,
+navigate through tight obstacles.
+                                                                                   constraints with > 0 are all implemented as ≥ 10−6 .
+   The time interval for the propagation of constraints, hp ,
+                                                                                      From the results in Table II and III, the following can be
+decides the influence across time of each detected collision.
+                                                                                   summarized.
+If hp is infinitely large, then a collision at time k between
+                                                                                      1) TPCKC is the fastest method under all evaluation indexes,
+the vehicle states xk and an obstacle vertex pij leads to the
+                                                                                          i.e. tops in computational speed, minimum, maximum, and
+enforcement of collision avoidance constraints between all the
+                                                                                          average CPU time.
+vehicle states X and the vertex. The decrease of hp results in
+                                                                                      2) Practical real-time performance is only achieved with
+a less constrained problem for every iteration. But the risk of
+                                                                                          TPCKC. All the other methods have a maximum CPU
+more rounds of collection of constraints increases: when setting
+                                                                                          time larger than 15 s. The most time-consuming cases for
+hp = 0, an increase in the number of iterations is witnessed in 12
+                                                                                          the OBCA methods are Cases 6 and 20, all belonging to
+cases, while Cases 5, 11, 12, 17, 18, and 20 are not influenced.
+                                                                                          the cases with more cluttered obstacles. For the corridor
+   For the trust-region-related parameters, we recommend set-
+                                                                                          method, Case 10 is solved for the longest time because
+ting c1 < c2 , c3 < c2 , and adjusting them based on c2 . The
+                                                                                          the bottleneck is blocked by the obstacle dilation, and the
+increase of the three parameters should be treated with caution,
+                                                                                          vehicle makes a detour.
+as it may lead to severe violation of constraints or change of
+                                                                                      3) The speedup with TPCKC is most conspicuous in two
+homotopy class. Also, c2 should not be too small, otherwise, the
+                                                                                          kinds of cases: cases where the obstacles are more clut-
+problem might be infeasible.
+                                                                                          tered, e.g. Case 20 with 97.4% CPU time reduced, and
+                                                                                          cases where the trajectory planning in a trust region
+E. Comparisons With Existing Optimization-Based Methods                                   with few or no collision avoidance constraints leads to
+   The proposed method, i.e. TPCKC, is compared with three                                a collision-free result, e.g. Case 5 with 97.1% CPU time
+optimization-based representatives on the 18 selected cases. The                          reduced and Case 11 with 77.8% reduced.
+methods for comparisons are H-OBCA [11], TDR-OBCA [18],                               4) TPCKC has the highest success rate. As TPCKC neglects
+and a corridor method [5]. A summary of comparisons is listed in                          the rare case of overlapping of convex polytopes without
+Table II, where the three methods are abbreviated as H, T, and C,                         vertex intrusion, it fails in Case 14 with a needle-like
+respectively. The details of computational speed and trajectory                           obstacle. Such obstacles are challenging for the other
+quality can be found in Table III. The computational speed                                methods as well, with H-OBCA failing in Cases 13 and 15,
+is indicated by the CPU time for solving trajectory planning                              and TDR-OBCA in Cases 14 and 15. In Case 18, H-OBCA
+problems, and the trajectory quality is represented by the cost                           fails to find a trajectory that satisfies all the constraints,
+value calculated from (18) with weights specified in Table I. The                         and the infeasibility flag is returned. All the tested cases
+visualization of all the tested cases solved by different methods                         are solved without a fatal flag by TDR-OBCA. However,
+is available at https://github.com/Easy121/visTPCKC.                                      deviations from the end states are found in Cases 1 and 18,
+   The main difference between the two OBCA methods is that                               resulting from the relaxation of the boundary conditions.
+TDR-OBCA cancels the maneuver time from the cost function                                 The failures of the corridor method are mainly due to the
+and converts the boundary conditions to cost terms for potential                          obstacle dilation.
+
+        Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+GUO et al.: FAST OPTIMIZATION-BASED TPCKC FOR AUTOMATED PARKING IN UNSTRUCTURED ENVIRONMENTS                                                              11829
+
+
+
+                                                                   TABLE III
+                                           COMPARISONS OF COMPUTATIONAL SPEED AND TRAJECTORY QUALITY
+
+
+
+
+                                                                                                           TABLE IV
+                                                                                   UPDATED PARAMETRIC SETTINGS FOR THE REAL-WORLD EXPERIMENT
+
+
+
+
+Fig. 9. Experimental platform based on a steer-by-wire and drive-by-wire        environmental changes. The box shape also helps to ease the
+chassis with two 0.5×0.5×0.7 m cardboard boxes as obstacles.                    burden of perception and guarantee accurate detection from all
+                                                                                directions. The parameters that are changed for the experiment
+                                                                                are updated in Table IV. Note that the maximum steering angle
+  5) TPCKC has the highest trajectory quality, with 16 tops
+                                                                                of the chassis is smaller than the one used in the simulation
+     and the smallest cost value on average. One reason is that
+                                                                                (Table I). For localization, the chassis uses an accurate global
+     TPCKC involves rounds of warm-start with increasing
+                                                                                positioning system integrating GNSS and motion sensors. For
+     quality, which helps find better solutions than the methods
+                                                                                perception, with the point clouds from a 32-channel lidar, the
+     only warm-started once with search-based initialization.
+                                                                                boxes are detected as obstacles using ground segmentation [37],
+     Also, the nonlinearity is reduced due to fewer constraints,
+                                                                                point cloud clustering [38], and L-shape fitting [39]. The trajec-
+     and better local minima can be found. In 9 cases, TPCKC
+                                                                                tory planning is performed on a Jetson AGX Xavier with Carmel
+     manages to find better solutions, and in 7 cases, the so-
+                                                                                CPU.
+     lutions of TPCKC and H-OBCA agree with each other.
+                                                                                   In the experiment, once the chassis starts following a planned
+     Nevertheless, it is still possible for TPCKC, a nonlinear
+                                                                                trajectory, one obstacle is moved near. When a future collision is
+     method, to converge to poor local minima, e.g. Case 4.
+                                                                                detected, the chassis stops, replans, and follows a new trajectory.
+                                                                                The planned trajectory is tracked using an offset-free nonlinear
+F. Real-World Experiment                                                        model predictive controller, which will be introduced in our
+   We have also validated the ability of TPCKC to generate                      future work. The results of the experiment are plotted in Fig. 10.
+collision-free and easy-to-follow trajectories in a real-world                  The reliability of TPCKC under environmental changes and its
+experiment. The experimental platform is shown in Fig. 9. Two                   ability to generate easy-to-follow trajectories are shown. A video
+irregularly placed and moveable cardboard boxes are used as ob-                 of the experiment and the corresponding ROS [40] visualization
+stacles to construct a general unstructured scenario with possible              is available in the supplementary material.
+
+      Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+11830                                                                        IEEE TRANSACTIONS ON VEHICULAR TECHNOLOGY, VOL. 74, NO. 8, AUGUST 2025
+
+
+
+                                                                                    [4] Y. Guo, D. Yao, B. Li, H. Gao, and L. Li, “Down-sized initialization for
+                                                                                        optimization-based unstructured trajectory planning by only optimizing
+                                                                                        critical variables,” IEEE Trans. Intell. Veh., vol. 8, no. 1, pp. 709–720,
+                                                                                        Jan. 2023.
+                                                                                    [5] B. Li et al., “Optimization-based trajectory planning for autonomous
+                                                                                        parking with irregularly placed obstacles: A lightweight iterative frame-
+                                                                                        work,” IEEE Trans. Intell. Transp. Syst., vol. 23, no. 8, pp. 11970–11981,
+                                                                                        Aug. 2022.
+                                                                                    [6] S. Manzinger, C. Pek, and M. Althoff, “Using reachable sets for trajectory
+                                                                                        planning of automated vehicles,” IEEE Trans. Intell. Vehicles, vol. 6, no. 2,
+                                                                                        pp. 232–248, Jun. 2021.
+                                                                                    [7] D. Dolgov, S. Thrun, M. Montemerlo, and J. Diebel, “Path planning for
+                                                                                        autonomous vehicles in unknown semi-structured environments,” Int. J.
+                                                                                        Robot. Res., vol. 29, no. 5, pp. 485–501, Apr. 2010.
+                                                                                    [8] E. Plaku, L. E. Kavraki, and M. Y. Vardi, “Discrete search leading contin-
+                                                                                        uous exploration for kinodynamic motion planning,” in Proc. Robot., Sci.
+                                                                                        Syst., 2007, pp. 326–333.
+                                                                                    [9] S. M. LaValle, Planning Algorithms. Cambridge U.K.: Cambridge Univ.
+Fig. 10. Planned trajectory before and after the environmental change and               Press, 2006.
+closed-loop trajectory tracking performance. The obstacles are dilated with a      [10] J. Liu, P. Jayakumar, J. L. Stein, and T. Ersal, “Combined speed and steering
+distance of 0.15 m.                                                                     control in high-speed autonomous ground vehicles for obstacle avoidance
+                                                                                        using model predictive control,” IEEE Trans. Veh. Technol., vol. 66, no. 10,
+                                                                                        pp. 8746–8763, Oct. 2017.
+                             VI. CONCLUSION                                        [11] X. Zhang, A. Liniger, A. Sakai, and F. Borrelli, “Autonomous parking
+                                                                                        using optimization-based collision avoidance,” in Proc. 2018 IEEE Conf.
+   In this work, we formulate two kinds of vertex-to-polytope                           Decis. Control, 2018, pp. 4327–4332.
+                                                                                   [12] Z. Li, P. Zhao, C. Jiang, W. Huang, and H. Liang, “A learning-based
+(V2P) constraints and propose the method of trajectory plan-                            model predictive trajectory planning controller for automated driving in
+ning with cumulative key constraints (TPCKC) to simplify                                unstructured dynamic environments,” IEEE Trans. Veh. Technol., vol. 71,
+the trajectory planning problem while preserving the feasible                           no. 6, pp. 5944–5959, Jun. 2022.
+                                                                                   [13] X. Zhang, W. Zhang, Y. Zhao, H. Wang, F. Lin, and Y. Cai, “Personalized
+region. The V2P constraints serve to target vertex intrusion                            motion planning and tracking control for autonomous vehicles obstacle
+and make it possible to omit irrelevant constraints on trivial                          avoidance,” IEEE Trans. Veh. Technol., vol. 71, no. 5, pp. 4733–4747,
+vertices. The method of TPCKC builds on the V2P constraints                             May 2022.
+                                                                                   [14] B. Li et al., “Online competition of trajectory planning for auto-
+and serves to capture key constraints systematically and cumula-                        mated parking: Benchmarks, achievements, learned lessons, and future
+tively. The efficiency and effectiveness of the proposed method                         perspectives,” IEEE Trans. Intell. Vehicles, vol. 8, no. 1, pp. 16–21,
+are validated based on 18 cases selected from TPCAP, bench-                             Jan. 2023.
+                                                                                   [15] M. Vitus, V. Pradeep, G. Hoffmann, S. Waslander, and C. Tomlin, “Tunnel-
+marks for automated parking in unstructured environments.                               MILP: Path planning with sequential convex polytopes,” in Proc. AIAA
+With the nonlinearity reduced, the proposed method excels in                            Guid., Navigation Control Conf. Exhibit, 2008, p. 7132. [Online]. Avail-
+both computational speed and trajectory quality when compared                           able: https://arc.aiaa.org/doi/abs/10.2514/6.2008-7132
+                                                                                   [16] B. Li and Z. Shao, “A unified motion planning method for parking
+with three optimization-based representatives. Practical real-                          an autonomous vehicle in the presence of irregularly placed obstacles,”
+time performance on all tested cases, together with the highest                         Knowl.-Based Syst., vol. 86, pp. 11–20, Sep. 2015.
+success rate and trajectory quality, is achieved. Additionally,                    [17] X. Zhang, A. Liniger, and F. Borrelli, “Optimization-based collision avoid-
+                                                                                        ance,” IEEE Trans. Control Syst. Technol., vol. 29, no. 3, pp. 972–983,
+a real-world experiment that validates the proposed method is                           May 2021.
+conducted.                                                                         [18] R. He et al., “TDR-OBCA: A reliable planner for autonomous driving
+   Limitations and future work: While the simulations and exper-                        in free-space environment,” in Proc. 2021 Amer. Control Conf., 2021,
+                                                                                        pp. 2927–2934.
+iment show the superior performance and validated reliability                      [19] K. Bergman, O. Ljungqvist, and D. Axehill, “Improved path planning by
+of TPCKC in unstructured environments, environment-sensitive                            tightly combining lattice-based path planning and optimal control,” IEEE
+variance in computational time and the problem of poor lo-                              Trans. Intell. Vehicles, vol. 6, no. 1, pp. 57–66, Mar. 2021.
+                                                                                   [20] M. Wang, L. Zhang, Z. Zhang, and Z. Wang, “A hybrid trajectory planning
+cal minima still arise and should be dealt with. Furthermore,                           strategy for intelligent vehicles in on-road dynamic scenarios,” IEEE
+trajectory planning confronted with perception uncertainties                            Trans. Veh. Technol., vol. 72, no. 3, pp. 2832–2847, Mar. 2023.
+and dynamic environments are two important future directions,                      [21] J. Schulman et al., “Motion planning with sequential convex optimiza-
+                                                                                        tion and convex collision checking,” Int. J. Robot. Res., vol. 33, no. 9,
+which may require joint research efforts in perception and                              pp. 1251–1270, Aug. 2014.
+decision-making systems.                                                           [22] C. Liu, C. -Y. Lin, and M. Tomizuka, “The convex feasible set algorithm
+                                                                                        for real time optimization in motion planning,” SIAM J. Control Optim.,
+                                                                                        vol. 56, no. 4, pp. 2712–2733, Jan. 2018.
+                                   REFERENCES                                      [23] B. Li, Y. Zhang, and Z. Shao, “Spatio-temporal decomposi-
+                                                                                        tion: A knowledge-based initialization strategy for parallel park-
+ [1] B. Paden, M. Čáp, S. Z. Yong, D. Yershov, and E. Frazzoli, “A sur-                ing motion optimization,” Knowl.-Based Syst., vol. 107, pp. 179–196,
+     vey of motion planning and control techniques for self-driving ur-                 Sep. 2016.
+     ban vehicles,” IEEE Trans. Intell. Veh., vol. 1, no. 1, pp. 33–55,            [24] D. Zermas, I. Izzat, and N. Papanikolopoulos, “Fast segmentation of
+     Mar. 2016.                                                                         3D point clouds: A paradigm on LiDAR data for autonomous vehicle
+ [2] D. González, J. Pérez, V. Milanés, and F. Nashashibi, “A review of motion          applications,” in Proc. 2017 IEEE Int. Conf. Robot. Automat., 2017,
+     planning techniques for automated vehicles,” IEEE Trans. Intell. Transp.           pp. 5067–5073.
+     Syst., vol. 17, no. 4, pp. 1135–1145, Apr. 2016.                              [25] J. M. Keil, “Decomposing a polygon into simpler components,” SIAM J.
+ [3] W. Liu, Z. Li, L. Li, and F.-Y. Wang, “Parking like a human: A direct              Comput., vol. 14, no. 4, pp. 799–817, 1985.
+     trajectory planning solution,” IEEE Trans. Intell. Transp. Syst., vol. 18,    [26] S. P. Boyd and L. Vandenberghe, Convex Optimization. Cambridge U.K.:
+     no. 12, pp. 3388–3397, Dec. 2017.                                                  Cambridge Univ. Press, 2004.
+
+
+
+        Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+GUO et al.: FAST OPTIMIZATION-BASED TPCKC FOR AUTOMATED PARKING IN UNSTRUCTURED ENVIRONMENTS                                                                    11831
+
+
+
+[27] R. Rajamani, Vehicle Dynamics and Control. New Yourk, NY, USA:                                             Yuanxin Wang received the B.E. degree in 2024
+     Springer, Dec. 2011.                                                                                       from the Beijing Institute of Technology, Beijing,
+[28] J. T. Betts, Practical Methods for Optimal Control and Estimation Using                                    China, where he is currently working toward the M.E.
+     Nonlinear Programming, Philadelphia, PA, USA: SIAM, 2010.                                                  degree. His research interests include vehicle control
+[29] B. Sakcak, L. Bascetta, G. Ferretti, and M. Prandini, “An admissible                                       and trajectory planning.
+     heuristic to improve convergence in kinodynamic planners using motion
+     primitives,” IEEE Control Syst. Lett., vol. 4, no. 1, pp. 175–180, Jan. 2020.
+[30] R. Haschke, E. Weitnauer, and H. Ritter, “On-line planning of time-
+     optimal, jerk-limited trajectories,” in Proc. 2008 IEEE/RSJ Int. Conf. Intell.
+     Robots Syst., 2008, pp. 3248–3253.
+[31] J. A. E. Andersson, J. Gillis, G. Horn, J. B. Rawlings, and M. Diehl,
+     “CasADi: A software framework for nonlinear optimization and optimal
+     control,” Math. Program. Comput., vol. 11, no. 1, pp. 1–36, 2019.
+[32] A. Wächter and L. T. Biegler, “On the implementation of an interior-point
+     filter line-search algorithm for large-scale nonlinear programming,” Math.
+     Program., vol. 106, no. 1, pp. 25–57, Mar. 2006.                                                          Huilong Yu (Member, IEEE) received the M.Sc.
+[33] “Coin-HSL: A collection of HSL packages for use with IPOPT,” 2024.                                        degree in mechanical engineering from the Beijing
+     [Online]. Available: https://licences.stfc.ac.uk/product/coin-hsl                                         Institute of Technology, Beijing, China, and the Ph.D.
+[34] S. Diamond and S. Boyd, “CVXPY: A python-embedded modeling lan-                                           degree in mechanical engineering from Politecnico di
+     guage for convex optimization,” J. Mach. Learn. Res., vol. 17, no. 83,                                    Milano, Milano, Italy, in 2013 and 2017, respectively.
+     pp. 1–5, 2016.                                                                                            From 2018 to 2021, he was a Postdoctoral Research
+[35] A. Domahidi, E. Chu, and S. Boyd, “ECOS: An SOCP solver for embedded                                      Fellow of advanced vehicle engineering with the
+     systems,” in Proc. Eur. Control Conf., 2013, pp. 3071–3076.                                               University of Waterloo, Waterloo, CA, USA. He is
+[36] M. d. S. Arantes, C. F. M. Toledo, B. C. Williams, and M. Ono, “Collision-                                currently a Professor with the School of Mechanical
+     free encoding for chance-constrained nonconvex path planning,” IEEE                                       Engineering, Beijing Institute of Technology. His re-
+     Trans. Robot., vol. 35, no. 2, pp. 433–448, Apr. 2019.                                                    search interests include vehicle dynamics, vehicular
+[37] H. Lim, M. Oh, and H. Myung, “Patchwork: Concentric zone-based region-           optimal design and control, and autonomous driving.
+     wise ground segmentation with ground likelihood estimation using a 3D
+     LiDAR sensor,” IEEE Robot. Automat. Lett., vol. 6, no. 4, pp. 6458–6465,
+     Oct. 2021.
+[38] Y. Li, C. Le Bihan, T. Pourtau, T. Ristorcelli, and J. Ibanez-Guzman,
+     “Coarse-to-fine segmentation on LiDAR point clouds in spherical co-
+     ordinate and beyond,” IEEE Trans. Veh. Technol., vol. 69, no. 12,
+     pp. 14588–14601, Dec. 2020.
+[39] X. Zhang, W. Xu, C. Dong, and J. M. Dolan, “Efficient L-shape fitting for
+     vehicle detection using laser scanners,” in Proc. 2017 IEEE Intell. Vehicles
+                                                                                                                Junqiang Xi (Member, IEEE) received the B.S. de-
+     Symp., 2017, pp. 54–59.
+                                                                                                                gree in automotive engineering from the Harbin In-
+[40] Stanford Artificial Intelligence Laboratory et al., “Robotic operating sys-
+                                                                                                                stitute of Technology, Harbin, China, in 1995, and
+     tem,” May 2018. [Online]. Available: https://www.ros.org
+                                                                                                                the Ph.D. degree in vehicle engineering from the
+                                                                                                                Beijing Institute of Technology (BIT), Beijing, China,
+                                                                                                                in 2001. In 2001, he joined the State Key Laboratory
+                           Zijun Guo received the B.S. degree in 2022 from the                                  of Vehicle Transmission, BIT. From 2012 to 2013, he
+                           School of Mechanical Engineering, Beijing Institute                                  made research as an Advanced Research Scholar with
+                           of Technology, Beijing, China, where he is currently                                 Vehicle Dynamic and Control Laboratory, Ohio State
+                           working toward the Ph.D. degree. In the IEEE ITSC                                    University, Columbus, OH, USA. He is currently a
+                           2022, he won first prize in the automated parking                                    Professor and the Director with Automotive Research
+                           competition TPCAP. His research interests include          Center, BIT. His research interests include vehicle dynamics and control, pow-
+                           vehicle control, trajectory planning, decision making,     ertrain control, mechanics, intelligent transportation systems, and intelligent
+                           and machine learning.                                      vehicles.
+
+
+
+
+        Authorized licensed use limited to: Northeastern University. Downloaded on November 23,2026 at 05:04:56 UTC from IEEE Xplore. Restrictions apply.
+

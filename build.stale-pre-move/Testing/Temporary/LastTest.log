@@ -1,0 +1,26 @@
+Start testing: Oct 21 18:13 CST
+----------------------------------------------------------
+1/1 Testing: planning_control_tests
+1/1 Test: planning_control_tests
+Command: "/home/xuan/Desktop/graduation_project/Master-main/planning_control/build/planning_control_tests"
+Directory: /home/xuan/Desktop/graduation_project/Master-main/planning_control/build
+"planning_control_tests" start time: Oct 21 18:13 CST
+Output:
+----------------------------------------------------------
+
+******************************************************************************
+This program contains Ipopt, a library for large-scale nonlinear optimization.
+ Ipopt is released as open source code under the Eclipse Public License (EPL).
+         For more information visit https://github.com/coin-or/Ipopt
+******************************************************************************
+
+planning_control tests passed
+<end of output>
+Test time =   0.11 sec
+----------------------------------------------------------
+Test Passed.
+"planning_control_tests" end time: Oct 21 18:13 CST
+"planning_control_tests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Oct 21 18:13 CST

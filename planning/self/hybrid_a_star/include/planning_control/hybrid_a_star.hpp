@@ -1,0 +1,40 @@
+#pragma once
+
+#include "planning_control/occupancy_grid.hpp"
+
+#include <cstddef>
+#include <memory>
+
+namespace planning_control {
+
+struct HybridAStarConfig {
+  double xy_resolution = 0.4;
+  double theta_resolution = 5.0 * kPi / 180.0;
+  double integration_step = 0.10;
+  double primitive_length = 0.8;
+  int steering_samples = 5;  // per gear, includes both limits and zero
+  double forward_penalty = 1.0;
+  double reverse_penalty = 1.5;
+  double gear_change_penalty = 8.0;
+  double steering_penalty = 0.4;
+  double steering_change_penalty = 0.8;
+  double heuristic_weight = 1.0;
+  std::size_t max_expansions = 250000;
+  int analytic_expansion_period = 20;
+  bool use_two_disc_collision = true;
+};
+
+class HybridAStar {
+ public:
+  HybridAStar(const OccupancyGrid& map, VehicleParameters vehicle = {},
+              HybridAStarConfig config = {});
+
+  PlanResult plan(const Pose2d& start, const Pose2d& goal) const;
+
+ private:
+  const OccupancyGrid& map_;
+  VehicleParameters vehicle_;
+  HybridAStarConfig config_;
+};
+
+}  // namespace planning_control

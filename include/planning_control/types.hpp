@@ -1,0 +1,105 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace planning_control {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kInfinity = 1.0e19;
+
+inline double NormalizeAngle(double angle) {
+  while (angle > kPi) angle -= 2.0 * kPi;
+  while (angle < -kPi) angle += 2.0 * kPi;
+  return angle;
+}
+
+struct Pose2d {
+  double x = 0.0;
+  double y = 0.0;
+  double theta = 0.0;
+};
+
+struct TrajectoryPoint {
+  double x = 0.0;
+  double y = 0.0;
+  double theta = 0.0;
+  double v = 0.0;
+  double phi = 0.0;
+  double a = 0.0;
+  double omega = 0.0;
+  double t = 0.0;
+
+  Pose2d pose() const { return {x, y, theta}; }
+};
+
+using Trajectory = std::vector<TrajectoryPoint>;
+
+struct VehicleParameters {
+  // Paper Table I.
+  double front_overhang = 0.96;   // L_F [m]
+  double wheelbase = 2.80;        // L_W [m]
+  double rear_overhang = 0.929;   // L_R [m]
+  double width = 1.942;           // L_B [m]
+  double max_acceleration = 0.4;  // a_max [m/s^2]
+  double max_velocity = 2.5;      // v_max [m/s]
+  double max_steering = 0.7;      // Phi_max [rad]
+  double max_steering_rate = 0.5; // Omega_max [rad/s]
+
+  double length() const { return rear_overhang + wheelbase + front_overhang; }
+  double front_disc_offset() const {
+    return (3.0 * wheelbase + 3.0 * front_overhang - rear_overhang) / 4.0;
+  }
+  double rear_disc_offset() const {
+    return (wheelbase + front_overhang - 3.0 * rear_overhang) / 4.0;
+  }
+  double disc_radius() const {
+    const double quarter_length = length() / 4.0;
+    return 0.5 * std::sqrt(quarter_length * quarter_length * 4.0 + width * width);
+  }
+};
+
+struct AxisAlignedBox {
+  double xmin = 0.0;
+  double xmax = 0.0;
+  double ymin = 0.0;
+  double ymax = 0.0;
+
+  bool valid() const { return xmin <= xmax && ymin <= ymax; }
+  bool contains(double x, double y) const {
+    return x >= xmin && x <= xmax && y >= ymin && y <= ymax;
+  }
+  double minSideFrom(double x, double y) const {
+    return std::min({ymax - y, x - xmin, y - ymin, xmax - x});
+  }
+};
+
+struct PlanResult {
+  bool success = false;
+  std::vector<Pose2d> path;
+  std::vector<int> directions;  // +1 forward, -1 reverse; one per pose.
+  std::size_t expanded_nodes = 0;
+  double cost = 0.0;
+  std::string message;
+};
+
+struct OptimizationResult {
+  bool success = false;
+  bool converged = false;
+  Trajectory trajectory;
+  double final_time = 0.0;
+  double infeasibility = kInfinity;
+  double objective = kInfinity;
+  // Per-outer-iteration psi values (Algorithm 3); used by the report figures.
+  std::vector<double> infeasibility_history;
+  int outer_iterations = 0;
+  int solver_status = -1;
+  std::string message;
+};
+
+}  // namespace planning_control

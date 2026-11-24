@@ -1,0 +1,388 @@
+#include "planning_control/parking_planner.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+using planning_control::AxisAlignedBox;
+using planning_control::CorridorPair;
+using planning_control::HybridAStar;
+using planning_control::HybridAStarConfig;
+using planning_control::OccupancyGrid;
+using planning_control::OptimizationResult;
+using planning_control::PlanResult;
+using planning_control::Pose2d;
+using planning_control::TrajectoryOptimizer;
+using planning_control::TrajectoryOptimizerConfig;
+using planning_control::TrajectoryPoint;
+using planning_control::VehicleParameters;
+
+namespace {
+
+struct Polygon { std::vector<Pose2d> vertices; };
+struct BenchmarkCase {
+  Pose2d start, goal;
+  double xmin = 0.0, xmax = 0.0, ymin = 0.0, ymax = 0.0;
+  std::vector<Polygon> obstacles;
+};
+
+struct CaseMetrics {
+  int id = 0;
+  bool coarse_success = false, optimization_success = false, converged = false;
+  std::size_t expanded = 0;
+  std::size_t coarse_points = 0, optimized_points = 0;
+  int outer_iterations = 0;
+  double coarse_ms = 0.0, optimization_ms = 0.0;
+  double final_time = 0.0, infeasibility = planning_control::kInfinity;
+  std::string message;
+  std::string infeasibility_history;
+};
+
+std::vector<double> ReadNumbers(const fs::path& file) {
+  std::ifstream in(file);
+  if (!in) throw std::runtime_error("cannot open " + file.string());
+  std::string text;
+  std::getline(in, text);
+  std::replace(text.begin(), text.end(), ',', ' ');
+  std::istringstream stream(text);
+  std::vector<double> values;
+  for (double value; stream >> value;) values.push_back(value);
+  return values;
+}
+
+BenchmarkCase ReadCase(const fs::path& file) {
+  const auto v = ReadNumbers(file);
+  if (v.size() < 8) throw std::runtime_error("invalid benchmark case " + file.string());
+  BenchmarkCase c;
+  c.start = {v[0], v[1], v[2]}; c.goal = {v[3], v[4], v[5]};
+  c.xmin = std::floor(std::min(c.start.x, c.goal.x) - 12.0);
+  c.xmax = std::floor(std::max(c.start.x, c.goal.x) + 12.0);
+  c.ymin = std::floor(std::min(c.start.y, c.goal.y) - 12.0);
+  c.ymax = std::floor(std::max(c.start.y, c.goal.y) + 12.0);
+  const int obstacle_count = static_cast<int>(v[6]);
+  std::size_t offset = 7 + static_cast<std::size_t>(obstacle_count);
+  if (v.size() < offset) throw std::runtime_error("invalid obstacle header");
+  for (int obstacle = 0; obstacle < obstacle_count; ++obstacle) {
+    const int vertex_count = static_cast<int>(v[7 + obstacle]);
+    if (offset + static_cast<std::size_t>(2 * vertex_count) > v.size())
+      throw std::runtime_error("invalid obstacle vertices");
+    Polygon polygon;
+    for (int i = 0; i < vertex_count; ++i)
+      polygon.vertices.push_back({v[offset + 2 * i], v[offset + 2 * i + 1], 0.0});
+    const double center_x = std::accumulate(polygon.vertices.begin(), polygon.vertices.end(), 0.0,
+        [](double sum, const Pose2d& p) { return sum + p.x; }) / polygon.vertices.size();
+    const double center_y = std::accumulate(polygon.vertices.begin(), polygon.vertices.end(), 0.0,
+        [](double sum, const Pose2d& p) { return sum + p.y; }) / polygon.vertices.size();
+    std::sort(polygon.vertices.begin(), polygon.vertices.end(), [&](const Pose2d& a, const Pose2d& b) {
+      return std::atan2(a.y - center_y, a.x - center_x) < std::atan2(b.y - center_y, b.x - center_x);
+    });
+    offset += static_cast<std::size_t>(2 * vertex_count);
+    c.obstacles.push_back(std::move(polygon));
+  }
+  return c;
+}
+
+double PointSegmentDistance(double px, double py, const Pose2d& a, const Pose2d& b) {
+  const double dx = b.x - a.x, dy = b.y - a.y;
+  const double length2 = dx * dx + dy * dy;
+  const double t = length2 > 0.0
+      ? std::clamp(((px - a.x) * dx + (py - a.y) * dy) / length2, 0.0, 1.0) : 0.0;
+  return std::hypot(px - (a.x + t * dx), py - (a.y + t * dy));
+}
+
+bool PointInPolygon(double x, double y, const Polygon& polygon, double edge_margin) {
+  bool inside = false;
+  for (std::size_t i = 0, j = polygon.vertices.size() - 1;
+       i < polygon.vertices.size(); j = i++) {
+    const auto& a = polygon.vertices[j]; const auto& b = polygon.vertices[i];
+    if (PointSegmentDistance(x, y, a, b) <= edge_margin) return true;
+    if (((a.y > y) != (b.y > y)) &&
+        x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+OccupancyGrid Rasterize(const BenchmarkCase& c, double resolution) {
+  const std::size_t width = static_cast<std::size_t>(std::ceil((c.xmax - c.xmin) / resolution));
+  const std::size_t height = static_cast<std::size_t>(std::ceil((c.ymax - c.ymin) / resolution));
+  OccupancyGrid map(width, height, resolution, c.xmin, c.ymin);
+  const double margin = 0.1 * resolution;
+  for (const auto& polygon : c.obstacles) {
+    double xmin = std::numeric_limits<double>::max(), xmax = -xmin;
+    double ymin = std::numeric_limits<double>::max(), ymax = -ymin;
+    for (const auto& p : polygon.vertices) {
+      xmin = std::min(xmin, p.x); xmax = std::max(xmax, p.x);
+      ymin = std::min(ymin, p.y); ymax = std::max(ymax, p.y);
+    }
+    int ix0, iy0, ix1, iy1;
+    map.worldToGrid(xmin - margin, ymin - margin, &ix0, &iy0);
+    map.worldToGrid(xmax + margin, ymax + margin, &ix1, &iy1);
+    ix0 = std::max(0, ix0); iy0 = std::max(0, iy0);
+    ix1 = std::min(static_cast<int>(map.width()) - 1, ix1);
+    iy1 = std::min(static_cast<int>(map.height()) - 1, iy1);
+    for (int iy = iy0; iy <= iy1; ++iy) for (int ix = ix0; ix <= ix1; ++ix) {
+      const auto p = map.gridCenter(ix, iy);
+      if (PointInPolygon(p.x, p.y, polygon, margin)) map.setOccupied(ix, iy);
+    }
+  }
+  return map;
+}
+
+std::string EscapeXml(const std::string& text) {
+  std::string out;
+  for (char ch : text) {
+    if (ch == '&') out += "&amp;";
+    else if (ch == '<') out += "&lt;";
+    else if (ch == '>') out += "&gt;";
+    else out += ch;
+  }
+  return out;
+}
+
+void WriteTrajectoryCsv(const fs::path& file, const PlanResult& coarse,
+                        const OptimizationResult& optimized,
+                        const std::vector<CorridorPair>& corridors) {
+  std::ofstream out(file);
+  out << "kind,index,x,y,theta,v,phi,a,omega,t,xmin,xmax,ymin,ymax\n";
+  out << std::setprecision(12);
+  for (std::size_t i = 0; i < coarse.path.size(); ++i) {
+    const auto& p = coarse.path[i];
+    out << "coarse," << i << ',' << p.x << ',' << p.y << ',' << p.theta
+        << ",,,,,,,,\n";
+  }
+  for (std::size_t i = 0; i < optimized.trajectory.size(); ++i) {
+    const auto& q = optimized.trajectory[i];
+    out << "optimized," << i << ',' << q.x << ',' << q.y << ',' << q.theta << ','
+        << q.v << ',' << q.phi << ',' << q.a << ',' << q.omega << ',' << q.t
+        << ",,,,\n";
+  }
+  for (std::size_t i = 0; i < corridors.size(); ++i) {
+    const auto write_box = [&](const char* kind, const AxisAlignedBox& b) {
+      out << kind << ',' << i << ",,,,,,,,," << b.xmin << ',' << b.xmax << ','
+          << b.ymin << ',' << b.ymax << '\n';
+    };
+    write_box("rear_corridor", corridors[i].rear);
+    write_box("front_corridor", corridors[i].front);
+  }
+}
+
+void WriteSvg(const fs::path& file, int case_id, const BenchmarkCase& c,
+              const PlanResult& coarse, const OptimizationResult& optimized,
+              const std::vector<CorridorPair>& corridors,
+              const VehicleParameters& vehicle) {
+  constexpr double canvas_w = 1000.0, canvas_h = 760.0, margin = 55.0;
+  const double world_w = c.xmax - c.xmin, world_h = c.ymax - c.ymin;
+  const double scale = std::min((canvas_w - 2 * margin) / world_w,
+                                (canvas_h - 2 * margin) / world_h);
+  const double ox = margin + ((canvas_w - 2 * margin) - scale * world_w) * 0.5;
+  const double oy = margin + ((canvas_h - 2 * margin) - scale * world_h) * 0.5;
+  auto sx = [&](double x) { return ox + (x - c.xmin) * scale; };
+  auto sy = [&](double y) { return canvas_h - oy - (y - c.ymin) * scale; };
+  std::ofstream out(file);
+  out << std::fixed << std::setprecision(3);
+  out << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"760\" viewBox=\"0 0 1000 760\">\n";
+  out << "<rect width=\"1000\" height=\"760\" fill=\"#fafafa\"/>\n";
+  out << "<text x=\"28\" y=\"30\" font-family=\"sans-serif\" font-size=\"20\" fill=\"#17202a\">Case " << case_id
+      << " · Hybrid A* + lightweight trajectory optimization</text>\n";
+  const std::string status = optimized.converged
+      ? "Optimization converged · psi=" + std::to_string(optimized.infeasibility)
+      : (optimized.success ? "Intermediate trajectory only · not converged"
+                           : "Optimization unavailable · Hybrid A* result only");
+  out << "<text x=\"28\" y=\"50\" font-family=\"sans-serif\" font-size=\"12\" fill=\""
+      << (optimized.converged ? "#047857" : "#b45309") << "\">" << EscapeXml(status) << "</text>\n";
+  out << "<rect x=\"" << ox << "\" y=\"" << oy << "\" width=\"" << world_w * scale
+      << "\" height=\"" << world_h * scale << "\" fill=\"white\" stroke=\"#b8c2cc\"/>\n";
+  for (const auto& polygon : c.obstacles) {
+    out << "<polygon points=\"";
+    for (const auto& p : polygon.vertices) out << sx(p.x) << ',' << sy(p.y) << ' ';
+    out << "\" fill=\"#4b5563\" stroke=\"#1f2937\" stroke-width=\"1.2\"/>\n";
+  }
+  auto box = [&](const AxisAlignedBox& b, const char* fill, const char* stroke) {
+    out << "<rect x=\"" << sx(b.xmin) << "\" y=\"" << sy(b.ymax)
+        << "\" width=\"" << (b.xmax - b.xmin) * scale << "\" height=\""
+        << (b.ymax - b.ymin) * scale << "\" fill=\"" << fill
+        << "\" fill-opacity=\"0.10\" stroke=\"" << stroke
+        << "\" stroke-opacity=\"0.28\" stroke-width=\"0.7\"/>\n";
+  };
+  for (const auto& pair : corridors) { box(pair.rear, "#2563eb", "#2563eb"); box(pair.front, "#f97316", "#f97316"); }
+  auto polyline = [&](const auto& points, const char* color, double width, const char* dash) {
+    if (points.empty()) return;
+    out << "<polyline points=\"";
+    for (const auto& p : points) out << sx(p.x) << ',' << sy(p.y) << ' ';
+    out << "\" fill=\"none\" stroke=\"" << color << "\" stroke-width=\"" << width
+        << "\" stroke-linejoin=\"round\" stroke-linecap=\"round\"";
+    if (*dash) out << " stroke-dasharray=\"" << dash << "\"";
+    out << "/>\n";
+  };
+  polyline(coarse.path, "#7c3aed", 2.0, "6 4");
+  polyline(optimized.trajectory, "#059669", 3.0, "");
+  if (!optimized.trajectory.empty()) {
+    for (std::size_t i = 0; i < optimized.trajectory.size(); i += 2) {
+      const auto& q = optimized.trajectory[i];
+      const double cs = std::cos(q.theta), sn = std::sin(q.theta);
+      for (auto [offset, color] : std::vector<std::pair<double, const char*>>{
+               {vehicle.rear_disc_offset(), "#2563eb"}, {vehicle.front_disc_offset(), "#f97316"}}) {
+        out << "<circle cx=\"" << sx(q.x + offset * cs) << "\" cy=\""
+            << sy(q.y + offset * sn) << "\" r=\"2.0\" fill=\"" << color << "\"/>\n";
+      }
+    }
+  }
+  auto vehicle_box = [&](const Pose2d& p, const char* color) {
+    const double rear = -vehicle.rear_overhang, front = vehicle.wheelbase + vehicle.front_overhang;
+    const double half = vehicle.width * 0.5, cs = std::cos(p.theta), sn = std::sin(p.theta);
+    out << "<polygon points=\"";
+    for (auto local : std::vector<std::pair<double,double>>{{rear,-half},{front,-half},{front,half},{rear,half}}) {
+      const double x = p.x + local.first * cs - local.second * sn;
+      const double y = p.y + local.first * sn + local.second * cs;
+      out << sx(x) << ',' << sy(y) << ' ';
+    }
+    out << "\" fill=\"none\" stroke=\"" << color << "\" stroke-width=\"2\"/>\n";
+  };
+  vehicle_box(c.start, "#0f766e"); vehicle_box(c.goal, "#b91c1c");
+  out << "<g font-family=\"sans-serif\" font-size=\"13\" fill=\"#263238\">"
+      << "<line x1=\"610\" y1=\"28\" x2=\"646\" y2=\"28\" stroke=\"#7c3aed\" stroke-width=\"2\" stroke-dasharray=\"6 4\"/>"
+      << "<text x=\"652\" y=\"33\">Hybrid A*</text>"
+      << "<line x1=\"750\" y1=\"28\" x2=\"786\" y2=\"28\" stroke=\"#059669\" stroke-width=\"3\"/>"
+      << "<text x=\"792\" y=\"33\">Optimized</text>"
+      << "<rect x=\"610\" y=\"43\" width=\"20\" height=\"10\" fill=\"#2563eb\" fill-opacity=\".16\"/>"
+      << "<text x=\"636\" y=\"53\">Rear corridor</text>"
+      << "<rect x=\"750\" y=\"43\" width=\"20\" height=\"10\" fill=\"#f97316\" fill-opacity=\".16\"/>"
+      << "<text x=\"776\" y=\"53\">Front corridor</text></g>\n";
+  out << "</svg>\n";
+}
+
+std::string JoinHistory(const std::vector<double>& values) {
+  std::ostringstream out;
+  out << std::setprecision(6);
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    if (i) out << ';';
+    out << values[i];
+  }
+  return out.str();
+}
+
+void WriteSummaryCsv(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
+  std::ofstream out(file);
+  out << "case,coarse_success,optimization_success,converged,expanded_nodes,coarse_points,optimized_points,outer_iterations,coarse_ms,optimization_ms,final_time,infeasibility,message,infeasibility_history\n";
+  for (const auto& m : metrics) {
+    out << m.id << ',' << m.coarse_success << ',' << m.optimization_success << ',' << m.converged
+        << ',' << m.expanded << ',' << m.coarse_points << ',' << m.optimized_points << ','
+        << m.outer_iterations << ',' << m.coarse_ms << ','
+        << m.optimization_ms << ',' << m.final_time << ',' << m.infeasibility << ",\""
+        << m.message << "\",\"" << m.infeasibility_history << "\"\n";
+  }
+}
+
+void WriteIndex(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
+  const int case_count = static_cast<int>(metrics.size());
+  const int coarse_count = static_cast<int>(std::count_if(metrics.begin(), metrics.end(),
+      [](const CaseMetrics& m) { return m.coarse_success; }));
+  const int optimized_count = static_cast<int>(std::count_if(metrics.begin(), metrics.end(),
+      [](const CaseMetrics& m) { return m.optimization_success; }));
+  const int converged_count = static_cast<int>(std::count_if(metrics.begin(), metrics.end(),
+      [](const CaseMetrics& m) { return m.converged; }));
+  std::ofstream out(file);
+  out << "<!doctype html><meta charset=\"utf-8\"><title>Parking benchmark</title>"
+      << "<style>body{font-family:system-ui;margin:24px;background:#f5f7fa;color:#18212b}h1{font-size:24px}"
+      << ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:18px}.card{background:white;padding:12px;border-radius:10px;box-shadow:0 1px 5px #0002}"
+      << "img{width:100%;height:auto}.meta{font-size:13px;color:#506070;margin:4px 0 8px}</style>"
+      << "<h1>Hybrid A* + lightweight trajectory optimization · " << case_count << " cases</h1>"
+      << "<p>Hybrid A*: " << coarse_count << '/' << case_count << " · optimizer output: " << optimized_count
+      << '/' << case_count << " · converged: " << converged_count << '/' << case_count
+      << ". Purple: Hybrid A* initial path; green: optimized trajectory.</p>"
+      << "<div class=\"grid\">";
+  for (const auto& m : metrics) {
+    out << "<section class=\"card\"><div class=\"meta\">Case " << m.id
+        << " · coarse " << (m.coarse_success ? "OK" : "FAIL") << " · optimization "
+        << (m.optimization_success ? "OK" : "FAIL") << " · ψ=" << m.infeasibility
+        << " · " << std::setprecision(4) << (m.coarse_ms + m.optimization_ms) / 1000.0 << " s</div>"
+        << "<img loading=\"lazy\" src=\"Case" << m.id << ".svg\" alt=\"Case " << m.id
+        << " planning visualization\"></section>";
+  }
+  out << "</div>";
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  const fs::path input = argc > 1 ? argv[1] : "ParkingBenchmarkCases";
+  const fs::path output = argc > 2 ? argv[2] : "output/parking_benchmark_hybrid_a_star";
+  fs::create_directories(output);
+  const VehicleParameters vehicle;
+  HybridAStarConfig search;
+  search.xy_resolution = 0.2;
+  search.max_expansions = 350000;
+  TrajectoryOptimizerConfig optimization;  // Paper Table I defaults.
+  optimization.ipopt_print_level = 0;
+  std::vector<CaseMetrics> all_metrics;
+  int case_count = 0;
+  while (fs::exists(input / ("Case" + std::to_string(case_count + 1) + ".csv"))) ++case_count;
+  if (case_count == 0) {
+    std::cerr << "No contiguous CaseN.csv files found in " << input << '\n';
+    return 1;
+  }
+  for (int id = 1; id <= case_count; ++id) {
+    CaseMetrics metrics; metrics.id = id;
+    PlanResult coarse; OptimizationResult optimized;
+    std::vector<CorridorPair> corridors;
+    try {
+      const BenchmarkCase c = ReadCase(input / ("Case" + std::to_string(id) + ".csv"));
+      OccupancyGrid map = Rasterize(c, search.xy_resolution);
+      HybridAStar planner(map, vehicle, search);
+      const auto coarse_begin = std::chrono::steady_clock::now();
+      coarse = planner.plan(c.start, c.goal);
+      metrics.coarse_ms = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - coarse_begin).count();
+      metrics.coarse_success = coarse.success; metrics.expanded = coarse.expanded_nodes;
+      metrics.coarse_points = coarse.path.size();
+      if (coarse.success) {
+        TrajectoryPoint start, goal;
+        start.x = c.start.x; start.y = c.start.y; start.theta = c.start.theta;
+        goal.x = c.goal.x; goal.y = c.goal.y; goal.theta = c.goal.theta;
+        TrajectoryOptimizer optimizer(map, vehicle, optimization);
+        const auto optimization_begin = std::chrono::steady_clock::now();
+        optimized = optimizer.optimize(coarse, start, goal);
+        metrics.optimization_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - optimization_begin).count();
+        metrics.optimization_success = optimized.success; metrics.converged = optimized.converged;
+        metrics.optimized_points = optimized.trajectory.size();
+        metrics.outer_iterations = optimized.outer_iterations; metrics.final_time = optimized.final_time;
+        metrics.infeasibility = optimized.infeasibility; metrics.message = optimized.message;
+        metrics.infeasibility_history = JoinHistory(optimized.infeasibility_history);
+        if (!optimized.trajectory.empty()) {
+          try { corridors = optimizer.buildCorridors(optimized.trajectory); }
+          catch (const std::exception& e) {
+            if (!metrics.message.empty()) metrics.message += "; ";
+            metrics.message += std::string("final corridor unavailable: ") + e.what();
+          }
+        }
+      } else metrics.message = coarse.message;
+      WriteTrajectoryCsv(output / ("Case" + std::to_string(id) + ".csv"), coarse, optimized, corridors);
+      WriteSvg(output / ("Case" + std::to_string(id) + ".svg"), id, c, coarse, optimized, corridors, vehicle);
+    } catch (const std::exception& e) {
+      metrics.message = e.what();
+    }
+    all_metrics.push_back(metrics);
+    std::cout << "Case " << id << ": coarse=" << metrics.coarse_success
+              << " optimized=" << metrics.optimization_success
+              << " converged=" << metrics.converged << " psi=" << metrics.infeasibility
+              << " time=" << (metrics.coarse_ms + metrics.optimization_ms) / 1000.0 << "s\n";
+    WriteSummaryCsv(output / "summary.csv", all_metrics);
+  }
+  WriteIndex(output / "index.html", all_metrics);
+  const int solved = static_cast<int>(std::count_if(all_metrics.begin(), all_metrics.end(),
+      [](const CaseMetrics& m) { return m.optimization_success; }));
+  std::cout << "Solved " << solved << '/' << case_count << " cases. Output: " << output << '\n';
+  return solved == case_count ? 0 : 2;
+}

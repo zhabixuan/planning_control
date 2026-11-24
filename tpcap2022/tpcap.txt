@@ -1,0 +1,321 @@
+16                                                                                 IEEE TRANSACTIONS ON INTELLIGENT VEHICLES, VOL. 8, NO. 1, JANUARY 2023
+
+
+
+
+Short Papers
+          Online Competition of Trajectory Planning for Automated Parking:
+         Benchmarks, Achievements, Learned Lessons, and Future Perspectives
+ Bai Li , Member, IEEE, Lili Fan , Yakun Ouyang , Shiqi Tang, Xiao Wang , Dongpu Cao , Member, IEEE,
+                                     and Fei-Yue Wang , Fellow, IEEE
+
+   Abstract—Automated parking is a typical function in a self-driving car.           save time for the to-be-parked vehicle and even relieve urban traffic
+The trajectory planning module directly reflects the intelligence level of           congestion [8], [9].
+an automated parking system. Although many competitions have been
+launched for autonomous driving, most of them focused on on-road driving                 Many autonomous driving competitions were previously launched,
+scenarios. However, driving on a structured road greatly differs from                part of which involved the parking function. However, few competitions
+parking in an unstructured environment. In addition, previous competi-               focused on the trajectory planning module for automated parking.
+tions typically competed on the overall driving performance instead of               Most automated parking competitions require participants to develop
+the trajectory planning performance. A trajectory planning competition
+of automated parking (TPCAP) has been recently organized. This event
+                                                                                     a vehicle platform and compete on the overall automated parking
+competed on parking-oriented planners without involving other modules,               performance. Herein, the overall parking performance is determined
+such as localization, perception, or tracking control. This study reports the        not only by the trajectory planning module but also by modules such as
+TPCAP benchmarks, achievements, experiences, and future perspectives.                localization, perception, communication, and tracking control [10]. A
+   Index Terms—Automated parking, trajectory planning, motion                        side effect of organizing an overall-performance-oriented competition
+planning, autonomous driving, autonomous racing.                                     is that the power of trajectory planning is not leveraged alone.
+                                                                                         A trajectory planning competition of automated parking (TPCAP)
+                                                                                     has been launched as a part of the 2022 IEEE International Conference
+                            I. INTRODUCTION                                          on Intelligent Transportation Systems to show the importance of tra-
+                                                                                     jectory planning techniques in automated parking. TPCAP consists of
+A       UTOMATED parking is about stopping a self-driving car in
+        a specified slot narrowed by surrounding parked cars and/or
+facilities in a garage or along a roadside [1], [2], [3], [4], [5]. As
+                                                                                     initial and final stages. The initial stage ranges from June 5, 2022, to
+                                                                                     September 12, 2022, during which 20 benchmark problems should be
+a critical module in parking a self-driving car, trajectory planning                 solved. Each participating team is allowed to upload its solutions to the
+is responsible for getting a spatio-temporal curve that connects the                 TPCAP website daily for scoring and ranking. By the end of the initial
+initial and goal poses of the vehicle, which avoids collisions with                  stage, qualified teams with good scores are sorted for the final stage
+obstacles observed from the environment, guarantees easy tractability                of the competition, which lasts from October 10, 2022 to October 11,
+by a low-level controller, and achieves optimality in travel time and/or             2022. A team from the Beijing Institute of Technology wins the first
+energy [6], [7]. High-quality parking trajectory planning solutions could            prize in TPCAP.
+                                                                                         This study reports the organizing procedures of this competition,
+                                                                                     achievements, learned lessons, and perspectives for future competition
+   Manuscript received 1 December 2022; revised 7 December 2022; accepted            chances.
+11 December 2022. Date of publication 13 December 2022; date of current
+version 23 January 2023. This work was supported in part by the National
+Natural Science Foundation of China under Grant 62103139, in part by the
+Natural Science Foundation of Hunan Province under Grant 2021JJ40114, and                                       II. MOTIVATIONS
+in part by the 2022 Opening Foundation of State Key Laboratory of Management
+& Control for Complex Systems under Grant E2S9021119. (Corresponding                    Trajectory planning competitions related to autonomous driving have
+author: Xiao Wang.)                                                                  been previously launched. Their limitations have motivated us to set up
+   Bai Li is with the State Key Laboratory of Advanced Design and Manufac-           TPCAP.
+turing for Vehicle Body, Changsha 410082, China, and also with the College              Previous competitions typically focused on on-road driving scenar-
+of Mechanical and Vehicle Engineering, Hunan University, Changsha 410082,
+China (e-mail: libai@zju.edu.cn).                                                    ios [11]. However, on-road trajectory planners can hardly be applied
+   Lili Fan is with the School of Information and Electronics, Beijing Institute     to parking schemes owing to the following reasons [7], [12]. First,
+of Technology, Beijing 100081, China (e-mail: lilifan@bit.edu.cn).                   on-road planners do not support driving direction changes. On-road
+   Yakun Ouyang and Shiqi Tang are with the College of Mechanical and                trajectory planners can generate smooth curves by polynomials or
+Vehicle Engineering, Hunan University, Changsha 410082, China (e-mail:
+                                                                                     splines but cannot generate curves with cusps. Herein, a cusp in a
+yakun@hnu.edu.cn; tangshiqi@hnu.edu.cn).
+   Xiao Wang is with the School of Artificial Intelligence, Anhui University,        trajectory represents a change in the driving direction, which is com-
+Hefei 230039, China (e-mail: xiao.wang@ahu.edu.cn).                                  monly necessary during a parking process. Second, on-road driving
+   Dongpu Cao is with the School of Vehicle and Mobility, Tsinghua University,       does not use a vehicle’s full mobility. Given that an on-road trajectory
+Beijing 100084, China (e-mail: dongpu.cao@uwaterloo.ca).                             is strictly curvature-continuous, a parking trajectory is valid even if
+   Fei-Yue Wang is with the State Key Laboratory for Management and Control
+of Complex Systems, Institute of Automation, Chinese Academy of Sciences,            the curvature is discontinuous. A curvature-discontinuous trajectory is
+Beijing 100190, China (e-mail: feiyue@ieee.org).                                     derived by steering the front wheels with a null longitudinal velocity
+   Digital Object Identifier 10.1109/TIV.2022.3228963                                [13]. In addition, the full steering capability of a vehicle is rarely used
+
+
+              This work is licensed under a Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 License. For more information, see
+                                                      https://creativecommons.org/licenses/by-nc-nd/4.0/
+IEEE TRANSACTIONS ON INTELLIGENT VEHICLES, VOL. 8, NO. 1, JANUARY 2023                                                                               17
+
+
+
+in on-road driving, but is often applied in parking. Third, obstacles         Thereafter, the uploaded solution batches are scored and ranked to
+in a parking scenario complicate the planning problem. Recall that an         define the five leading winners.
+on-road trajectory planner is typically developed in the Frenet frame
+(also known as a curvilinear coordinate system or a road-aligned frame)
+[14], [15], which makes all the surrounding obstacles located to the                               IV. BENCHMARK DESIGN
+left or right side of the ego vehicle. By contrast, parking planners             A total of 20 and eight benchmark problems are defined for the
+commonly work in the Cartesian frame, wherein obstacles in a cluttered        initial and final stages of the competition, respectively. Each benchmark
+environment render multiple homotopy classes for the parking planner          problem is designed with a clear intention. This section introduces those
+to choose [16], [17]. Herein, an imperfect choice would degrade the           20 benchmark problems designed for the initial stage of TPCAP (Fig. 1).
+parking efficiency or even lead to a solution failure. In conclusion,            Problems 1–3 represent parallel, vertical, and oblique parking cases,
+parking trajectory planning is more challenging than on-road trajectory       respectively. Instead of setting a regular parking slot [21], this work
+planning. At present, the solution quality (optimality), computation          defines the scenario layout through irregularly placed obstacles [22],
+speed, and algorithm completeness of the existing parking trajectory          which would be realistic.
+planners are still imperfect. Therefore, a competition that purely focuses       Compared with problems 1–3, problems 4–6 additionally require that
+on parking trajectory planning deserves to be organized to arouse             the workspace is enriched with many obstacles, most of which do not
+researchers’ attention.                                                       influence the parking process. Problems 4–6 test whether a trajectory
+   Some autonomous driving competitions did test the parking func-            planner can deal with redundant obstacles. If one adopts a numerical-
+tion. However, they measured the overall parking behavior, which is           optimization-based planner with full-scale collision-avoidance con-
+influenced by many modules simultaneously, such as localization, per-         straints imposed, then the solution process would be slow. If one
+ception, planning, and tracking control [18], [19], [20]. If so, the power    adopts a search-/sampling-based planner and checks collisions to those
+of a parking trajectory planner cannot be leveraged. Conversely, if there     redundant obstacles, then the solution process would be slowed down.
+exists a competition that purely focuses on parking trajectory planning,         Problems 7 and 8 represent cases with extremely narrow parking
+then researchers studying trajectory planning can participate easily          slots. Particularly, problem 7 is commonly regarded as the most chal-
+without relying on teammates who work on hardware, localization,              lenging one among all of the 20 benchmark cases. If a sampling-/search-
+perception, or tracking control.                                              based planner is adopted, then the sampling/search resolution needs
+   Some previous trajectory-planning-oriented competitions requested          to be high to find zig-zag path primitives precisely. However, setting
+participants to submit their source codes, which would make underlying        a high resolution inevitably suffers from the curse of dimensionality,
+participants reluctant. Executing the submitted source codes on a server      which increases the runtime of a sampling-/search-based planner and
+makes the scoring process of a competition standard and fair, but side        even harms algorithm completeness [23]. If a numerical-optimization-
+effects also exist. First, some source codes might involve intellectual       based planner is used to deal with problem 7, then the collocation point
+property. Second, those who do not master a specified coding language         density needs to be set high, which renders a large-scale mathematical
+have no chance to participate in a competition. At this point, scoring on     programming problem [21], [24], [25].
+the trajectory planning solutions rather than trajectory planning source         Problems 9–12 evaluate the ability of a planner to choose a good
+codes is a promising alternative. However, the scoring principle should       homotopy class among multiple ones. Particularly, problems 10–12
+be rigorously defined to maintain competition fairness.                       contain tiny bottlenecks halfway, which are deployed to test whether a
+   The aforementioned analysis has motivated us to organize a competi-        planner can recognize the bottlenecks as passable. If one uses a low-
+tion to attract research attention in parking-oriented trajectory planning.   resolution search-/sampling-based planner, then the aforementioned
+The competition should focus on trajectory planning alone without             bottlenecks are easily regarded as impassable. If so, the parking car
+involving other onboard modules. The competition should accommo-              has to detour a longer distance to reach the goal pose, which leads to
+date participants who have concerns about intellectual properties and         a poor score. Notably, some well-known planners, such as the hybrid
+support different coding language choices.                                    A∗ (HA) search algorithm [26], only aim to derive a feasible but not
+                                                                              optimal homotopy class. Thus, their planning performances may be
+                                                                              unstable in dealing with cases with multiple homotopy classes [17].
+                   III. COMPETITION PRINCIPLE
+                                                                                 Problems 13–15 contain sharp obstacles, which are deployed to test
+   TPCAP consists of initial and final stages. The initial stage lasts 99     whether a planned trajectory is free from subtle collisions. Herein, if
+days, whereas the final stage lasts 24 hours.                                 collision checks or collision-avoidance constraints are not imposed with
+   A total of 20 benchmark problems are released for the initial stage.       accuracy, then the resultant trajectories easily involve collisions [27].
+Each participating team needs to submit the trajectory planning so-           Another interesting phenomenon related to problems 13–15 is that
+lutions rather than the source codes. Every single participating team         the coordinate values of the vehicles and obstacles are dramatically
+has at most one chance to upload its solution batch for scoring daily.        biased from the origin of the coordinate system. The bias makes
+Herein, the solution batch consists of the planned trajectories for           classical collision check methods inefficient (e.g., the build-in function
+the aforementioned 20 benchmark cases. The planned trajectories are           inpolygon in MATLAB R2021b). The bias also fails a numerical-
+scored, and the participating team would be informed of the score on the      optimization-based trajectory planner because the embedded optimizer
+next day. A leaderboard that gets updated daily is deployed to show the       cannot derive derivatives accurately. In this sense, these three cases are
+20 leading teams with their scores. For each team, only its best-so-far       used to advocate the importance of eliminating the bias before doing
+score is used for ranking and possible showing in the leaderboard. By         collision checks or imposing collision-avoidance constraints.
+the end of the initial stage, qualified teams with good enough best-so-far       Problems 16–18 test the ability of a planner to deal with concave
+scores are invited to the final stage.                                        rather than convex obstacles. The reason is that, some previous methods
+   At the final stage, a new set of benchmark problems is released            hold an assumption that the polygonal obstacles are all convex [22].
+to the qualified teams for possible solutions within 24 hours. Each              Problem 19 involves a synthetic scenario formed by large- scale ob-
+participating team has only one chance to upload a solution batch.            stacles. A parking car is expected to adjust the driving direction halfway
+18                                                                             IEEE TRANSACTIONS ON INTELLIGENT VEHICLES, VOL. 8, NO. 1, JANUARY 2023
+
+
+
+
+Fig. 1.   Twenty benchmark problems defined for initial stage of TPCAP together with best-so-far solutions derived by participating teams.
+
+
+prior to approaching the goal spot. This case shows the limitation of a          to test the robustness of a collision checker or a collision-avoidance
+search-based planner, such as HA. Concretely, HA prefers to expand               modeling method.
+nodes close to the goal spot, but the expanded nodes largely differ                 Problem 20 is about parking in an underground mine scenario nar-
+from the goal pose in their yaw angles. This renders that HA tends               rowed by surrounding obstacles. In this problem, the difference between
+to derive a path with many maneuvers close to the goal spot, which               feasibility and optimality is slim; thus, this problem tests whether those
+consumes much time and thus is not a high-quality solution. Besides              resolution-sensitive planners are efficient.
+that, polygonal obstacles in problem 19 have redundant vertexes, that is,           The aforementioned 20 benchmark problems are provided at https:
+three or more adjacent vertexes are collinear. This design is deployed           //tpcap.github.io/benchmarks/. We expect that they could be regarded as
+IEEE TRANSACTIONS ON INTELLIGENT VEHICLES, VOL. 8, NO. 1, JANUARY 2023                                                                                 19
+
+
+
+standard benchmark cases for future research about parking trajectory         initial stage, the rankings in the leaderboard had changed drastically,
+planning.                                                                     which reflects the intensity of the competition. By the end of the initial
+                                                                              stage, the scores of the leading teams are close to each other. This result
+                                                                              indicates that the pursuit for optimal trajectory has been leveraged by
+                         V. SCORING RULES                                     the participating teams. Qualified teams for the final stage are defined as
+    The solution to each benchmark problem is required to store in a          those who find feasible solutions to all of the 20 benchmark problems.
+.csv file, which contains four columns of time-series data: the time             The final stage of TPCAP began on October 10, 2022, and ended on
+stamp, the x coordinate value of P, the y coordinate value of P, and the      October 11, 2022. During that time, eight benchmark problems were
+orientation angle of the parking car. Herein, P denotes the reference         assigned to the 23 qualified teams who had passed the initial stage.
+point on the vehicle, which is usually selected as the midpoint along         Consequently, all of the 23 teams managed to submit their solutions
+the rear axle. In TPCAP, only four dimensions of data are utilized to         within the required 24 hours. A webinar was launched after the final
+score on a candidate trajectory.                                              stage ended, wherein some voluntary teams delivered online technical
+    A prescreen procedure is conducted before the formal score steps.         talks, which are recorded at www.bilibili.com/video/BV1GV4y1L7Yi.
+The legality of a submitted candidate trajectory is examined. If 1)              The top five winners of the final stage respectively come from 1)
+the .csv file contains invalid characters, 2) the data in the .csv file       Beijing Institute of Technology, 2) Tianjin Polytechnic University, 3)
+do not form four dimensions, 3) the time stamp column does not                Massachusetts Institute of Technology and the University of California,
+form a monotonically increasing sequence, 4) the time stamps are too          Berkeley, 4) Xi’an Jiaotong University, and 5) Tongji University.
+sparse/dense, or 5) either end of the trajectory is biased from the given
+initial/goal pose, then the candidate trajectory is regarded as illegal
+with a sufficiently large penalty. Such an illegal solution is not further                           VII. LEARNED LESSONS
+evaluated.                                                                        This section discusses the lessons we have learned from organizing
+    As the first step to score a legal candidate trajectory, an infinite-     TPCAP.
+horizon nonlinear model predictive controller is applied to track the sub-        First, requesting participants to submit solutions rather than source
+mitted candidate trajectory on a virtual chassis with perfect single-track    codes is feasible. We noticed that nearly all of the participants who
+kinematic principle [28]. The derived closed-loop tracking trajectory is      carefully read the competition rules could provide solution files in the
+further examined.                                                             correct format. Besides that, the content of a solution file, i.e., the four
+    Ideally, the open-loop candidate trajectory and the closed-loop track-    dimensions of data, is sufficient to evaluate a candidate trajectory. The
+ing trajectory should be identical. We penalize the gap between them. If      idea to deploy a controller to track the candidate trajectory is efficient
+the open-loop trajectory differs too much from the closed-loop one, then      in fairly measuring a submitted solution.
+the submitted solution is regarded as kinematically infeasible, which             Second, the short-board effect in the scoring rule is efficient in
+yields a rather large penalty in the score. Some prevalent search-based       inspiring the participating teams to finish all of the benchmark cases.
+planners that produce curvature-discontinuous trajectories without null-      However, this policy should be held under the prerequisite that the
+velocity steering actions would be typically recognized as kinematically      difficulties of the benchmark problems distribute normally; otherwise,
+infeasible. Optimization-based planners with sparse collocation points        the fairness of the competition easily comes into question. Thus, a
+and an explicit discretization strategy also suffer from this issue.          lesson is that the difficulties of the benchmark problems deserve to be
+    If the closed-loop tracking trajectory collides with the static obsta-    well controlled.
+cles, then a penalty is imposed on the score, which is proportional to            Third, the scoring system should be robust to any underlying input
+the colliding duration. When closed-loop collisions occur, we further         data format that one can ever imagine. In TPCAP, we have tried to
+investigate whether the submitted candidate trajectory collides with          carefully set a prescreen rule to avoid scoring on invalid trajectories,
+obstacles. If a collision occurs, then a relatively large sunk-cost penalty   but the scoring system still collapsed after processing one solution,
+is imposed for such a mistake.                                                which contains complex numbers rather than real ones. Our prescreen
+    If a submitted solution does not get penalized by the aforementioned      system treated letters and special characters as invalid but forgot to
+procedures, then it is regarded as feasible. The duration of the parking      monitor a complex number. This mistake makes a trajectory presented
+process and the trajectory smoothness as reflected from the closed-           in the form of complex numbers evaluated, and the resultant score also
+loop tracking trajectory are considered as part of the score after being      happens to be a complex number. The leaderboard of the competition
+weighted.                                                                     collapsed because ranking on complex numbers is impossible. In this
+    A submitted solution is more advantageous if the scored value is          event, the learned lesson is that one cannot be too careful when preparing
+lower. The overall score of a participating team is the sum of its scores     the prescreen rules for a solution submission system in a competition.
+on all of the benchmark cases. Recall that an invalid or absent solution      That is because every possible type of data, regardless of being valid
+is penalized severely. This case renders that a team A that finds feasible    or invalid, is possible to be uploaded.
+solutions to 20 benchmark cases would get a more advantageous score               Fourth, sampling-, search-, and optimization-based methods are
+over any team B that completes 19 cases, regardless of how team B’s           prevalent in our competition, according to the technical talks delivered
+19 solutions are superior to those of team A. This short-board-effect-        by the participating teams during the competition webinar. Different
+embedded policy indicates that a participating team has to finish all of      types of methods are combined or integrated to deal with some particu-
+the benchmark cases if it expects to have a good ranking.                     lar cases that are challenging. Learning-based methods which emerged
+                                                                              in the past few years [29] do not show advantages in trajectory planning
+                                                                              competitions with deterministic obstacles.
+                         VI. ACHIEVEMENTS
+                                                                                  Fifth, some participating teams that have passed the initial stage
+   The initial stage of TPCAP began on June 5, 2022 and ended on              still get penalized during the final stage for submitting kinematically
+September 12, 2022. During that time, as many as 61 participating teams       infeasible solutions. A lesson learned here is that low-quality competi-
+from 24 universities, research agencies, and companies had a total of         tion performances during the final stage might be avoided by providing
+466 batches of solutions for scoring. During the last few weeks of the        straightforward instructions during the initial stage.
+20                                                                                IEEE TRANSACTIONS ON INTELLIGENT VEHICLES, VOL. 8, NO. 1, JANUARY 2023
+
+
+
+    Sixth, fairness is always important in running a competition. The                [5] M. Heimberger, J. Horgan, C. Hughes, J. McDonald, and S. Yogamani,
+scoring rule was slightly modified in the middle of the initial stage to                 “Computer vision in automated parking systems: Design, implementation
+make the collision penalty not too harsh. After the change in the scoring                and challenges,” Image Vis. Comput., vol. 68, pp. 88–101, 2017.
+                                                                                     [6] B. Li et al., “Optimization-based trajectory planning for autonomous
+rule, all of the solutions that were submitted prior to the modification                 parking with irregularly placed obstacles: A lightweight iterative frame-
+had to be re-evaluated immediately so that consistency remained for all                  work,” IEEE Trans. Intell. Transp. Syst., vol. 23, no. 8, pp. 11970–11981,
+of the submitted solutions before and after the modification.                            Aug. 2022.
+    Seventh, setting up a platform to frequently report the best-so-far              [7] B. Li, Z. Yin, Y. Ouyang, Y. Zhang, X. Zhong, and S. Tang, “Online
+                                                                                         trajectory replanning for sudden environmental changes during automated
+score values in the middle of the competition is a good idea because                     parking: A parallel stitching method,” IEEE Trans. Intell. Veh., vol. 7,
+it inspires the participating teams to know their positions. However,                    no. 3, pp. 748–757, Sep. 2022.
+releasing the dynamic motions in association with the best-so-far score              [8] S. Shafiei, Z. Gu, H. Grzybowska, and C. Cai, “Impact of self-parking au-
+values in the middle of the competition is a rather bad trial. The reason                tonomous vehicles on urban traffic congestion,” Transportation, pp. 1–21,
+                                                                                         2021, doi: 10.1007/s11116-021-10241-0.
+is that releasing the dynamic motions makes the best-so-far homotopy
+                                                                                     [9] J. Zhang et al., “A bi-level cooperative operation approach for AGV based
+class selections open to those who previously had no ideas, thereby                      automated valet parking,” Transp. Res. Part C Emerg. Technol., vol. 128,
+reducing the fairness of the competition. A lesson learned here is that                  2021, Art. no. 103140.
+the best-so-far trajectories derived by some leading teams must not be              [10] G. Seetharaman, A. Lakhotia, and E. P. Blasch, “Unmanned vehicles
+released in the middle of a trajectory planning competition.                             come of age: The DARPA grand challenge,” Computer, vol. 39, no. 12,
+                                                                                         pp. 26–29, Dec. 2006.
+                                                                                    [11] M. Althoff, M. Koschi, and S. Manzinger, “CommonRoad: Composable
+                    VIII. FUTURE PERSPECTIVES                                            benchmarks for motion planning on roads,” in Proc. IEEE Intell. Veh.
+                                                                                         Symp., 2017, pp. 719–726 .
+   TPCAP is the first competition that particularly focuses on trajec-              [12] B. Li, Y. Ouyang, L. Li, and Y. Zhang, “Autonomous driving on curvy roads
+tory planning of automated parking. Most of the predefined goals in                      without reliance on Frenet frame: A Cartesian-based trajectory planning
+                                                                                         method,” IEEE Trans. Intell. Transp. Syst., vol. 23, no. 9, pp. 15729–15741,
+launching this competition have been achieved. The following issues                      Sep. 2022.
+deserve to be addressed in the future.                                              [13] G. Song and N. M. Amato, “Randomized motion planning for car-like
+   First, the kinematic principle of a passenger car at a low speed is not               robots with C-PRM,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst.,
+as simple as the single-track model we used in TPCAP. A commonly                         2001, vol. 1, pp. 37–42.
+acknowledged dynamic model deserves to be used in evaluating the                    [14] M. Klischat and M. Althoff, “Falsifying motion plans of autonomous
+                                                                                         vehicles with abstractly specified traffic scenarios,” IEEE Trans. Intell.
+closed-loop tracking performance of a candidate parking trajectory.                      Veh., early access, Jul. 15, 2022, doi: 10.1109/TIV.2022.3191179.
+   Second, the present rules of TPCAP cannot monitor or forbid the                  [15] R. Oliveira, P. F. Lima, G. C. Pereira, J. Mårtensson, and B. Wahlberg, “Path
+possibility that 1) one participant uses multiple accounts to participate                planning for autonomous bus driving in highly constrained environments,”
+or 2) multiple teams share one batch of solutions. If these things really                in Proc. IEEE Intell. Transp. Syst. Conf., 2019, pp. 2743–2749.
+                                                                                    [16] K. Bergman, O. Ljungqvist, and D. Axehill, “Improved path planning by
+happen, then the fairness of the entire competition would be fully                       tightly combining lattice-based path planning and optimal control,” IEEE
+destroyed because all of the top five prizes might be won by a single                    Trans. Intell. Veh., vol. 6, no. 1, pp. 57–66, Mar. 2021.
+person. Although this luckily does not happen, an approach should still             [17] B. Li, Y. Ouyang, X. Li, D. Cao, T. Zhang, and Y. Wang, “Mixed-integer
+be proposed to monitor this kind of action.                                              and conditional trajectory planning for an autonomous mining truck in
+   Third, the parking scenario deserves to be enriched by considering                    loading/dumping scenarios: A global optimization approach,” IEEE Trans.
+                                                                                         Intell. Veh., early access, Oct. 14, 2022, doi: 10.1109/TIV.2022.3214777.
+ground roughness and/or 3D obstacles [30], [31].                                    [18] F.-Y. Wang et al., “Verification and validation of intelligent vehicles:
+   Fourth, a future competition might be an event that tests the coop-                   Objectives and efforts from China,” IEEE Trans. Intell. Veh., vol. 7, no. 2,
+erative trajectory planning capability of multiple vehicles [32], [33] or                pp. 164–169, Jun. 2022.
+multi-body vehicles [34] in cluttered workspaces.                                   [19] J. Wang et al., “Parallel vision for long-tail regularization: Initial results
+                                                                                         from IVFC autonomous driving testing,” IEEE Trans. Intell. Veh., vol. 7,
+                                                                                         no. 2, pp. 286–299, Jun. 2022.
+                          ACKNOWLEDGMENT                                            [20] F.-Y. Wang et al., “China’s 12-year quest of autonomous vehicular intel-
+                                                                                         ligence: The intelligent vehicles future challenge program,” IEEE Intell.
+   We appreciate Prof. Li Li and Dr. Shen Li from Tsinghua University                    Transp. Syst. Mag., vol. 13, no. 2, pp. 6–19, Apr.–Jun. 2021.
+for their assistance in organizing this competition. We sincerely thank             [21] B. Li, K. Wang, and Z. Shao, “Time-optimal maneuver planning in
+                                                                                         automatic parallel parking using a simultaneous dynamic optimization ap-
+the Autoware Foundation and Nagoya University for sponsoring this                        proach,” IEEE Trans. Intell. Transp. Syst., vol. 17, no. 11, pp. 3263–3274,
+competition by providing prize money to TPCAP winners. The first                         Nov. 2016.
+author would like to thank Yanfeng Ma, Yuxia Sun, Gordon Pan, Yi                    [22] B. Li and Z. Shao, “A unified motion planning method for parking
+Liu, Yiqun Dong, and Yuqing Guo for their technical supports.                            an autonomous vehicle in the presence of irregularly placed obstacles,”
+                                                                                         Knowl.-Based Syst., vol. 86, pp. 11–20, 2015.
+                                                                                    [23] B. Li, L. Li, T. Acarman, Z. Shao, and M. Yue, “Optimization-based
+                                  REFERENCES                                             maneuver planning for a tractor-trailer vehicle in a curvy tunnel: A weak
+                                                                                         reliance on sampling and search,” IEEE Robot. Automat. Lett., vol. 7, no. 2,
+ [1] J. Tan, C. Xu, L. Li, F.-Y. Wang, D. Cao, and L. Li, “Guidance control              pp. 706–713, Apr. 2022.
+     for parallel parking tasks,” IEEE/CAA J. Automatica Sinica, vol. 7, no. 1,     [24] B. Li, Y. Zhang, and Z. Shao, “Spatio-temporal decomposition: A
+     pp. 301–306, Jan. 2020.                                                             knowledge-based initialization strategy for parallel parking motion op-
+ [2] W. Liu, Z. Li, L. Li, and F.-Y. Wang, “Parking like a human: A direct               timization,” Knowl.-Based Syst., vol. 107, pp. 179–196, 2016.
+     trajectory planning solution,” IEEE Trans. Intell. Transp. Syst., vol. 18,     [25] B. Li and Z. Shao, “Simultaneous dynamic optimization: A trajectory
+     no. 12, pp. 3388–3397, Dec. 2017.                                                   planning method for nonholonomic car-like robots,” Adv. Eng. Softw.,
+ [3] G. Feng, Z. Han, J. Zhou, and Y. Yang, “Performance limit evaluation by             vol. 87, pp. 30–42, 2015.
+     evolution test with application to automatic parking system,” IEEE Trans.      [26] D. Dolgov, S. Thrun, M. Montemerlo, and J. Diebel, “Path planning for
+     Intell. Veh., early access, Dec. 10, 2021, doi: 10.1109/TIV.2021.3133568.           autonomous vehicles in unknown semi-structured environments,” Int. J.
+ [4] C. Jang, C. Kim, S. Lee, S. Kim, S. Lee, and M. Sunwoo, “Re-plannable               Robot. Res., vol. 29, no. 5, pp. 485–501, 2010.
+     automated parking system with a standalone around view monitor for             [27] Z. Zhang et al., “A guaranteed collision-free trajectory planning method for
+     narrow parking lots,” IEEE Trans. Intell. Transp. Syst., vol. 21, no. 2,            autonomous parking,” IET Intell. Transp. Syst., vol. 15, no. 2, pp. 331–343,
+     pp. 777–790, Feb. 2020.                                                             2021.
+IEEE TRANSACTIONS ON INTELLIGENT VEHICLES, VOL. 8, NO. 1, JANUARY 2023                                                                                        21
+
+
+
+[28] P. Polack, F. Altché, B. d’Andréa-Novel, and A. de La Fortelle, “The         [32] B. Li et al., “Sharing traffic priorities via cyber physical so-
+     kinematic bicycle model: A consistent model for planning feasible trajec-         cial intelligence: A lane-free autonomous intersection management
+     tories for autonomous vehicles?,” in Proc. IEEE Intell. Veh. Symp., 2017,         method in Metaverse,” IEEE Trans. Syst. Man Cybern. Syst., 2022,
+     pp. 812–818.                                                                      doi: 10.1109/TSMC.2022.3225250.
+[29] S. Teng, L. Chen, Y. Ai, Y. Zhou, Z. Xuanyuan, and X. Hu, “Hi-               [33] M. Morsali, E. Frisk, and J. Åslund, “Spatio-temporal planning in multi-
+     erarchical interpretable imitation learning for end-to-end autonomous             vehicle scenarios for autonomous vehicle using support vector machines,”
+     driving,” IEEE Trans. Intell. Veh., early access, Nov. 29, 2022,                  IEEE Trans. Intell. Veh., vol. 6, no. 4, pp. 611–621, Dec. 2021.
+     doi: 10.1109/TIV.2022.3225340.                                               [34] B. Li, T. Acarman, Y. Zhang, L. Zhang, C. Yaman, and Q. Kong,
+[30] Y. Guo, D. Yao, B. Li, Z. He, H. Gao, and L. Li, “Trajectory planning             “Tractor-trailer vehicle trajectory planning in narrow environments with a
+     for an autonomous vehicle in spatially constrained environments,” IEEE            progressively constrained optimal control approach,” IEEE Trans. Intell.
+     Trans. Intell. Transp. Syst., vol. 23, no. 10, pp. 18326–18336, Oct. 2022.        Veh., vol. 5, no. 3, pp. 414–425, Sep. 2020.
+[31] R. Usami, Y. Kobashi, T. Onuma, and T. Maekawa, “Two-lane path
+     planning of autonomous vehicles in 2.5D environments,” IEEE Trans.
+     Intell. Veh., vol. 5, no. 2, pp. 281–293, Jun. 2020.
+

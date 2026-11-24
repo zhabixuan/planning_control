@@ -1,0 +1,15 @@
+{
+  "project": "planning-control-midterm-report",
+  "mode": "compose",
+  "text_type": "midterm_report",
+  "language": "zh",
+  "target_reader": "导师与中期考核专家组",
+  "current_round": 0,
+  "scores": [],
+  "technical_debts": [
+    "Case 113 未达到严格不可行度收敛阈值",
+    "尚未实现轨迹跟踪模块",
+    "尚缺与改进算法及跟踪算法的对照实验"
+  ],
+  "status": "foundation"
+}

@@ -1,0 +1,2 @@
+case,solver_completed,safety_satisfied,samples,rms_position_error,max_position_error,rms_heading_error,final_position_error,final_heading_error,min_clearance,mean_solve_ms,max_solve_ms,mean_iterations
+113,1,1,1703,0.0376887,0.089436,0.00834296,0.000465794,8.25382e-06,0.338938,14.3752,86.1097,11.145

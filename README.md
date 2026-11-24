@@ -1,0 +1,91 @@
+# planning_control
+
+Standalone C++17 automatic-parking planning and control library (no ROS/ROS2
+dependency).
+
+## Algorithms
+
+- `planning/hybrid_a_star`: a conventional Hybrid A* front end with bicycle-model
+  motion primitives, a holonomic obstacle-aware heuristic, Reeds-Shepp analytic
+  expansion, and collision checking along every primitive.
+- `planning/trajectory_smooth`: the lightweight iterative framework in
+  *Optimization-Based Trajectory Planning for Autonomous Parking With
+  Irregularly Placed Obstacles* (IEEE T-ITS 2022). It implements the paper's
+  two-disc representation (12)-(13), Algorithm 1/2 corridor construction,
+  time-energy cost (10), infeasibility terms (17)-(20), box-constrained
+  intermediate OCP (21)-(22), explicit first-order Runge-Kutta transcription,
+  and outer-loop Algorithm 3.
+- `control`: artificial-reference terminal-free nonlinear MPC from
+  *Artificial Reference-Based Terminal-Free NMPC for Autonomous Parking Among
+  Irregularly Placed Vehicles* (IEEE T-ASE 2026). It jointly optimizes actual
+  and artificial trajectories and enforces the paper's dual-form explicit
+  vehicle-to-obstacle distance constraints.
+
+The default vehicle and optimization parameters reproduce Table I: 50 finite
+elements, `Delta s=0.1 m`, `L_limit=10 m`, `w=1e-2`, `w_penalty=1e9`,
+`epsilon_tol=1e-6`, and `iter_max=10`.
+
+## Build and run
+
+Dependencies: CMake, Eigen3, OMPL, IPOPT and ADOL-C.
+
+```bash
+cmake -S planning_control -B planning_control/build -DBUILD_TESTING=ON
+cmake --build planning_control/build -j
+ctest --test-dir planning_control/build --output-on-failure
+planning_control/build/parking_planner_demo
+```
+
+Run every contiguous `CaseN.csv` in a benchmark directory and generate
+SVG/CSV/HTML results:
+
+```bash
+planning_control/build/parking_benchmark \
+  planning_control/ParkingBenchmarkCases \
+  planning_control/output/parking_benchmark_hybrid_a_star
+
+planning_control/build/artificial_reference_nmpc_benchmark \
+  planning_control/ParkingBenchmarkCases \
+  planning_control/output/parking_benchmark_hybrid_a_star \
+  planning_control/output/artificial_reference_nmpc \
+  1 20 50
+
+MPLCONFIGDIR=/tmp/matplotlib-control \
+python3 planning_control/control/visualization/plot_artificial_reference_nmpc.py \
+  --results planning_control/output/artificial_reference_nmpc --cases 1 20 50
+
+```
+
+## Benchmark datasets
+
+- `ParkingBenchmarkCases/` contains the 115 scenes associated with the
+  IEEE T-ITS 2022 lightweight iterative planning paper.
+- `datasets/TPCAP2022/cases/` contains the 20 official preliminary-round
+  scenes from the IEEE ITSC 2022 Trajectory Planning Competition of Automated
+  Parking. They use the same single-row CSV schema and vehicle convention as
+  `ParkingBenchmarkCases/`. Provenance, license, schema, and citation details
+  are recorded in `datasets/TPCAP2022/README.md`.
+
+Run the planner on TPCAP with:
+
+```bash
+planning_control/build/parking_benchmark \
+  planning_control/datasets/TPCAP2022/cases \
+  planning_control/output/tpcap2022_hybrid_a_star
+```
+
+The public one-shot API is `planning_control::ParkingPlanner`. The occupancy
+grid is deliberately middleware-neutral; populate it from a file, perception
+output, or another application before calling `plan()`.
+
+The benchmark visualization contains the Hybrid A* initial path, the trajectory
+optimization corridors, and the optimized trajectory.
+
+The control visualization contains the planned trajectory, online artificial
+reference, closed-loop trajectory, vehicle footprints, tracking errors,
+controls, explicit clearance, and IPOPT solve time.
+
+`OptimizationResult::success` means IPOPT produced a usable intermediate
+solution. `OptimizationResult::converged` additionally means the paper's
+`psi_infeasibility < epsilon_tol` stopping condition was met. A result that
+reaches `iter_max` remains explicitly marked non-converged.

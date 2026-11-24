@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.16)
+project(planning_control VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(IPOPT REQUIRED IMPORTED_TARGET ipopt)
+pkg_check_modules(OMPL REQUIRED IMPORTED_TARGET ompl)
+find_package(Eigen3 REQUIRED)
+
+add_library(planning_control
+  planning/hybrid_a_star/src/hybrid_a_star.cpp
+  planning/trajectory_smooth/src/trajectory_optimizer.cpp
+  control/src/artificial_reference_nmpc.cpp)
+target_include_directories(planning_control PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/hybrid_a_star/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/trajectory_smooth/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/control/include>)
+target_link_libraries(planning_control PUBLIC
+  Eigen3::Eigen PkgConfig::IPOPT PkgConfig::OMPL adolc)
+target_compile_options(planning_control PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(parking_planner_demo examples/parking_planner_demo.cpp)
+target_link_libraries(parking_planner_demo PRIVATE planning_control)
+
+add_executable(parking_benchmark examples/parking_benchmark.cpp)
+target_link_libraries(parking_benchmark PRIVATE planning_control)
+
+add_executable(artificial_reference_nmpc_benchmark
+  control/benchmark/artificial_reference_nmpc_benchmark.cpp)
+target_link_libraries(artificial_reference_nmpc_benchmark PRIVATE planning_control)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(planning_control_tests tests/planning_control_tests.cpp)
+  target_link_libraries(planning_control_tests PRIVATE planning_control)
+  add_test(NAME planning_control_tests COMMAND planning_control_tests)
+endif()

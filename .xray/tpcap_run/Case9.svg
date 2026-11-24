@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="760" viewBox="0 0 1000 760">
+<rect width="1000" height="760" fill="#fafafa"/>
+<text x="28" y="30" font-family="sans-serif" font-size="20" fill="#17202a">Case 9 · Hybrid A* + lightweight trajectory optimization</text>
+<text x="28" y="50" font-family="sans-serif" font-size="12" fill="#b45309">Optimization unavailable · Hybrid A* result only</text>
+<rect x="55.000" y="110.930" width="890.000" height="538.140" fill="white" stroke="#b8c2cc"/>
+<polygon points="-67.001,352.754 242.189,380.862 348.546,292.231 39.356,264.122 " fill="#4b5563" stroke="#1f2937" stroke-width="1.2"/>
+<polygon points="314.333,387.421 623.523,415.529 729.881,326.897 420.691,298.789 " fill="#4b5563" stroke="#1f2937" stroke-width="1.2"/>
+<polygon points="696.992,421.445 782.369,375.296 763.256,339.936 677.879,386.086 " fill="none" stroke="#0f766e" stroke-width="2"/>
+<polygon points="307.027,386.330 381.584,324.200 355.852,293.321 281.295,355.452 " fill="none" stroke="#b91c1c" stroke-width="2"/>
+<g font-family="sans-serif" font-size="13" fill="#263238"><line x1="610" y1="28" x2="646" y2="28" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/><text x="652" y="33">Hybrid A*</text><line x1="750" y1="28" x2="786" y2="28" stroke="#059669" stroke-width="3"/><text x="792" y="33">Optimized</text><rect x="610" y="43" width="20" height="10" fill="#2563eb" fill-opacity=".16"/><text x="636" y="53">Rear corridor</text><rect x="750" y="43" width="20" height="10" fill="#f97316" fill-opacity=".16"/><text x="776" y="53">Front corridor</text></g>
+</svg>
