@@ -21,6 +21,10 @@ struct HybridAStarConfig {
   double heuristic_weight = 1.0;
   std::size_t max_expansions = 250000;
   int analytic_expansion_period = 20;
+  // Improvement 1: a cheap two-disc rejection is followed by the exact
+  // rectangular footprint test only when the conservative discs report a hit.
+  bool use_hybrid_geometry = true;
+  // Legacy switch used when use_hybrid_geometry is false.
   bool use_two_disc_collision = true;
 };
 

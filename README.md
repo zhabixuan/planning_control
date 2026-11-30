@@ -5,10 +5,10 @@ dependency).
 
 ## Algorithms
 
-- `planning/hybrid_a_star`: a conventional Hybrid A* front end with bicycle-model
+- `planning/self/hybrid_a_star`: a conventional Hybrid A* front end with bicycle-model
   motion primitives, a holonomic obstacle-aware heuristic, Reeds-Shepp analytic
   expansion, and collision checking along every primitive.
-- `planning/trajectory_smooth`: the lightweight iterative framework in
+- `planning/self/trajectory_smooth`: the lightweight iterative framework in
   *Optimization-Based Trajectory Planning for Autonomous Parking With
   Irregularly Placed Obstacles* (IEEE T-ITS 2022). It implements the paper's
   two-disc representation (12)-(13), Algorithm 1/2 corridor construction,
@@ -24,6 +24,13 @@ dependency).
 The default vehicle and optimization parameters reproduce Table I: 50 finite
 elements, `Delta s=0.1 m`, `L_limit=10 m`, `w=1e-2`, `w_penalty=1e9`,
 `epsilon_tol=1e-6`, and `iter_max=10`.
+
+`planning/self` additionally implements innovation 1 from
+`docs/planning_self_unstructured_parking_innovation.md`: two-disc collision is
+used as a fast conservative pre-check, exact rectangles decide final search
+collision, and failed/conservative disc corridors are recovered with local
+reference-induced rectangle half-spaces. No multi-seed search, adaptive mesh,
+or penalty-schedule changes are enabled.
 
 ## Build and run
 
@@ -42,7 +49,8 @@ SVG/CSV/HTML results:
 ```bash
 planning_control/build/parking_benchmark \
   planning_control/ParkingBenchmarkCases \
-  planning_control/output/parking_benchmark_hybrid_a_star
+  planning_control/output/parking_benchmark_hybrid_a_star \
+  improvement1
 
 planning_control/build/artificial_reference_nmpc_benchmark \
   planning_control/ParkingBenchmarkCases \
@@ -71,8 +79,13 @@ Run the planner on TPCAP with:
 ```bash
 planning_control/build/parking_benchmark \
   planning_control/datasets/TPCAP2022/cases \
-  planning_control/output/tpcap2022_hybrid_a_star
+  planning_control/output/tpcap2022_hybrid_a_star \
+  improvement1
 ```
+
+The optional fourth argument is `improvement1` (default) or `baseline`; the
+latter disables hybrid geometry in both Hybrid A* and the trajectory optimizer
+for a reproducible ablation.
 
 The public one-shot API is `planning_control::ParkingPlanner`. The occupancy
 grid is deliberately middleware-neutral; populate it from a file, perception

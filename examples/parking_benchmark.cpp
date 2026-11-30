@@ -42,6 +42,9 @@ struct CaseMetrics {
   bool coarse_success = false, optimization_success = false, converged = false;
   std::size_t expanded = 0;
   std::size_t coarse_points = 0, optimized_points = 0;
+  std::size_t disc_false_positive_checks = 0;
+  std::size_t exact_geometry_knots = 0, exact_geometry_constraints = 0;
+  std::size_t rectangle_collision_knots = 0;
   int outer_iterations = 0;
   double coarse_ms = 0.0, optimization_ms = 0.0;
   double final_time = 0.0, infeasibility = planning_control::kInfinity;
@@ -80,13 +83,8 @@ BenchmarkCase ReadCase(const fs::path& file) {
     Polygon polygon;
     for (int i = 0; i < vertex_count; ++i)
       polygon.vertices.push_back({v[offset + 2 * i], v[offset + 2 * i + 1], 0.0});
-    const double center_x = std::accumulate(polygon.vertices.begin(), polygon.vertices.end(), 0.0,
-        [](double sum, const Pose2d& p) { return sum + p.x; }) / polygon.vertices.size();
-    const double center_y = std::accumulate(polygon.vertices.begin(), polygon.vertices.end(), 0.0,
-        [](double sum, const Pose2d& p) { return sum + p.y; }) / polygon.vertices.size();
-    std::sort(polygon.vertices.begin(), polygon.vertices.end(), [&](const Pose2d& a, const Pose2d& b) {
-      return std::atan2(a.y - center_y, a.x - center_x) < std::atan2(b.y - center_y, b.x - center_x);
-    });
+    // TPCAP stores polygon vertices in boundary order.  Reordering them by
+    // polar angle corrupts non-convex obstacles (notably Case 20).
     offset += static_cast<std::size_t>(2 * vertex_count);
     c.obstacles.push_back(std::move(polygon));
   }
@@ -274,12 +272,17 @@ std::string JoinHistory(const std::vector<double>& values) {
 
 void WriteSummaryCsv(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
   std::ofstream out(file);
-  out << "case,coarse_success,optimization_success,converged,expanded_nodes,coarse_points,optimized_points,outer_iterations,coarse_ms,optimization_ms,final_time,infeasibility,message,infeasibility_history\n";
+  out << "case,coarse_success,optimization_success,converged,expanded_nodes,coarse_points,optimized_points,disc_false_positive_checks,exact_geometry_knots,exact_geometry_constraints,rectangle_collision_knots,outer_iterations,coarse_ms,optimization_ms,total_ms,coarse_s,optimization_s,total_s,final_time,infeasibility,message,infeasibility_history\n";
   for (const auto& m : metrics) {
+    const double total_ms = m.coarse_ms + m.optimization_ms;
     out << m.id << ',' << m.coarse_success << ',' << m.optimization_success << ',' << m.converged
         << ',' << m.expanded << ',' << m.coarse_points << ',' << m.optimized_points << ','
+        << m.disc_false_positive_checks << ',' << m.exact_geometry_knots << ','
+        << m.exact_geometry_constraints << ',' << m.rectangle_collision_knots << ','
         << m.outer_iterations << ',' << m.coarse_ms << ','
-        << m.optimization_ms << ',' << m.final_time << ',' << m.infeasibility << ",\""
+        << m.optimization_ms << ',' << total_ms << ','
+        << m.coarse_ms / 1000.0 << ',' << m.optimization_ms / 1000.0 << ','
+        << total_ms / 1000.0 << ',' << m.final_time << ',' << m.infeasibility << ",\""
         << m.message << "\",\"" << m.infeasibility_history << "\"\n";
   }
 }
@@ -292,6 +295,13 @@ void WriteIndex(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
       [](const CaseMetrics& m) { return m.optimization_success; }));
   const int converged_count = static_cast<int>(std::count_if(metrics.begin(), metrics.end(),
       [](const CaseMetrics& m) { return m.converged; }));
+  const double coarse_total_ms = std::accumulate(
+      metrics.begin(), metrics.end(), 0.0,
+      [](double sum, const CaseMetrics& m) { return sum + m.coarse_ms; });
+  const double optimization_total_ms = std::accumulate(
+      metrics.begin(), metrics.end(), 0.0,
+      [](double sum, const CaseMetrics& m) { return sum + m.optimization_ms; });
+  const double total_ms = coarse_total_ms + optimization_total_ms;
   std::ofstream out(file);
   out << "<!doctype html><meta charset=\"utf-8\"><title>Parking benchmark</title>"
       << "<style>body{font-family:system-ui;margin:24px;background:#f5f7fa;color:#18212b}h1{font-size:24px}"
@@ -301,12 +311,23 @@ void WriteIndex(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
       << "<p>Hybrid A*: " << coarse_count << '/' << case_count << " · optimizer output: " << optimized_count
       << '/' << case_count << " · converged: " << converged_count << '/' << case_count
       << ". Purple: Hybrid A* initial path; green: optimized trajectory.</p>"
+      << "<p>Timing: Hybrid A* total " << std::fixed << std::setprecision(3)
+      << coarse_total_ms / 1000.0 << " s (mean "
+      << coarse_total_ms / (1000.0 * std::max(1, case_count))
+      << " s/case); trajectory optimization total "
+      << optimization_total_ms / 1000.0 << " s (mean "
+      << optimization_total_ms / (1000.0 * std::max(1, optimized_count))
+      << " s/successful coarse plan); end-to-end total " << total_ms / 1000.0
+      << " s (mean " << total_ms / (1000.0 * std::max(1, case_count))
+      << " s/case).</p>"
       << "<div class=\"grid\">";
   for (const auto& m : metrics) {
     out << "<section class=\"card\"><div class=\"meta\">Case " << m.id
         << " · coarse " << (m.coarse_success ? "OK" : "FAIL") << " · optimization "
         << (m.optimization_success ? "OK" : "FAIL") << " · ψ=" << m.infeasibility
-        << " · " << std::setprecision(4) << (m.coarse_ms + m.optimization_ms) / 1000.0 << " s</div>"
+        << " · Hybrid A* " << std::fixed << std::setprecision(3) << m.coarse_ms / 1000.0
+        << " s · trajectory optimization " << m.optimization_ms / 1000.0
+        << " s · total " << (m.coarse_ms + m.optimization_ms) / 1000.0 << " s</div>"
         << "<img loading=\"lazy\" src=\"Case" << m.id << ".svg\" alt=\"Case " << m.id
         << " planning visualization\"></section>";
   }
@@ -318,6 +339,11 @@ void WriteIndex(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
 int main(int argc, char** argv) {
   const fs::path input = argc > 1 ? argv[1] : "ParkingBenchmarkCases";
   const fs::path output = argc > 2 ? argv[2] : "output/parking_benchmark_hybrid_a_star";
+  const std::string mode = argc > 3 ? argv[3] : "improvement1";
+  if (mode != "baseline" && mode != "improvement1") {
+    std::cerr << "Mode must be 'baseline' or 'improvement1'\n";
+    return 1;
+  }
   fs::create_directories(output);
   const VehicleParameters vehicle;
   HybridAStarConfig search;
@@ -325,6 +351,9 @@ int main(int argc, char** argv) {
   search.max_expansions = 350000;
   TrajectoryOptimizerConfig optimization;  // Paper Table I defaults.
   optimization.ipopt_print_level = 0;
+  const bool use_hybrid_geometry = mode == "improvement1";
+  search.use_hybrid_geometry = use_hybrid_geometry;
+  optimization.use_hybrid_geometry = use_hybrid_geometry;
   std::vector<CaseMetrics> all_metrics;
   int case_count = 0;
   while (fs::exists(input / ("Case" + std::to_string(case_count + 1) + ".csv"))) ++case_count;
@@ -346,6 +375,7 @@ int main(int argc, char** argv) {
           std::chrono::steady_clock::now() - coarse_begin).count();
       metrics.coarse_success = coarse.success; metrics.expanded = coarse.expanded_nodes;
       metrics.coarse_points = coarse.path.size();
+      metrics.disc_false_positive_checks = coarse.two_disc_false_positive_checks;
       if (coarse.success) {
         TrajectoryPoint start, goal;
         start.x = c.start.x; start.y = c.start.y; start.theta = c.start.theta;
@@ -358,7 +388,19 @@ int main(int argc, char** argv) {
         metrics.optimization_success = optimized.success; metrics.converged = optimized.converged;
         metrics.optimized_points = optimized.trajectory.size();
         metrics.outer_iterations = optimized.outer_iterations; metrics.final_time = optimized.final_time;
+        metrics.exact_geometry_knots = optimized.exact_geometry_knots;
+        metrics.exact_geometry_constraints = optimized.exact_geometry_constraints;
         metrics.infeasibility = optimized.infeasibility; metrics.message = optimized.message;
+        metrics.rectangle_collision_knots = static_cast<std::size_t>(std::count_if(
+            optimized.trajectory.begin(), optimized.trajectory.end(),
+            [&](const TrajectoryPoint& q) {
+              return map.vehicleRectangleCollision(q.pose(), vehicle);
+            }));
+        if (metrics.rectangle_collision_knots > 0) {
+          if (!metrics.message.empty()) metrics.message += "; ";
+          metrics.message += "exact rectangle collision at " +
+              std::to_string(metrics.rectangle_collision_knots) + " knot(s)";
+        }
         metrics.infeasibility_history = JoinHistory(optimized.infeasibility_history);
         if (!optimized.trajectory.empty()) {
           try { corridors = optimizer.buildCorridors(optimized.trajectory); }

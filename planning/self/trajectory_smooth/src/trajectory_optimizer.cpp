@@ -22,6 +22,21 @@ namespace {
 constexpr int kVariablesPerKnot = 11;
 enum Variable { kX, kY, kTheta, kV, kPhi, kA, kOmega, kXf, kYf, kXr, kYr };
 
+enum class RectangleSide { kFront, kRear, kLeft, kRight };
+
+struct RectangleHalfspace {
+  int knot = 0;
+  double obstacle_x = 0.0;
+  double obstacle_y = 0.0;
+  RectangleSide side = RectangleSide::kFront;
+};
+
+struct HybridCorridorResult {
+  std::vector<CorridorPair> corridors;
+  std::vector<RectangleHalfspace> halfspaces;
+  std::size_t exact_knots = 0;
+};
+
 int Index(int knot, int variable) { return 1 + knot * kVariablesPerKnot + variable; }
 
 double Lerp(double a, double b, double ratio) { return a + ratio * (b - a); }
@@ -59,17 +74,160 @@ AxisAlignedBox GenerateLocalBox(const OccupancyGrid& map, double x, double y,
   return approved;
 }
 
+double RectanglePointClearance(const Pose2d& pose,
+                               const VehicleParameters& vehicle,
+                               double obstacle_x, double obstacle_y) {
+  const double c = std::cos(pose.theta), s = std::sin(pose.theta);
+  const double dx = obstacle_x - pose.x, dy = obstacle_y - pose.y;
+  const double longitudinal = dx * c + dy * s;
+  const double lateral = -dx * s + dy * c;
+  const double outside_x = std::max({-vehicle.rear_overhang - longitudinal,
+                                     0.0,
+                                     longitudinal - vehicle.wheelbase -
+                                         vehicle.front_overhang});
+  const double outside_y = std::max(0.0, std::abs(lateral) - vehicle.width * 0.5);
+  return std::hypot(outside_x, outside_y);
+}
+
+double RectangleClearance(const OccupancyGrid& map, const Pose2d& pose,
+                          const VehicleParameters& vehicle,
+                          double search_range) {
+  const double radius = std::hypot(
+      std::max(vehicle.rear_overhang,
+               vehicle.wheelbase + vehicle.front_overhang),
+      vehicle.width * 0.5) + search_range;
+  int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
+  map.worldToGrid(pose.x - radius, pose.y - radius, &ix0, &iy0);
+  map.worldToGrid(pose.x + radius, pose.y + radius, &ix1, &iy1);
+  ix0 = std::max(0, ix0); iy0 = std::max(0, iy0);
+  ix1 = std::min(static_cast<int>(map.width()) - 1, ix1);
+  iy1 = std::min(static_cast<int>(map.height()) - 1, iy1);
+  double clearance = kInfinity;
+  for (int iy = iy0; iy <= iy1; ++iy) {
+    for (int ix = ix0; ix <= ix1; ++ix) {
+      if (!map.occupied(ix, iy)) continue;
+      const auto p = map.gridCenter(ix, iy);
+      clearance = std::min(clearance,
+                           RectanglePointClearance(pose, vehicle, p.x, p.y));
+    }
+  }
+  return clearance;
+}
+
+std::vector<RectangleHalfspace> BuildRectangleHalfspaces(
+    const OccupancyGrid& map, const Pose2d& pose,
+    const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
+    int knot) {
+  const double c = std::cos(pose.theta), s = std::sin(pose.theta);
+  const double radius = std::hypot(
+      std::max(vehicle.rear_overhang,
+               vehicle.wheelbase + vehicle.front_overhang),
+      vehicle.width * 0.5) + config.exact_constraint_range;
+  int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
+  map.worldToGrid(pose.x - radius, pose.y - radius, &ix0, &iy0);
+  map.worldToGrid(pose.x + radius, pose.y + radius, &ix1, &iy1);
+  ix0 = std::max(0, ix0); iy0 = std::max(0, iy0);
+  ix1 = std::min(static_cast<int>(map.width()) - 1, ix1);
+  iy1 = std::min(static_cast<int>(map.height()) - 1, iy1);
+
+  std::vector<RectangleHalfspace> constraints;
+  for (int iy = iy0; iy <= iy1; ++iy) {
+    for (int ix = ix0; ix <= ix1; ++ix) {
+      if (!map.occupied(ix, iy)) continue;
+      const auto obstacle = map.gridCenter(ix, iy);
+      const double dx = obstacle.x - pose.x, dy = obstacle.y - pose.y;
+      const double longitudinal = dx * c + dy * s;
+      const double lateral = -dx * s + dy * c;
+      const std::array<double, 4> separation{
+          longitudinal - vehicle.wheelbase - vehicle.front_overhang,
+          -longitudinal - vehicle.rear_overhang,
+          lateral - vehicle.width * 0.5,
+          -lateral - vehicle.width * 0.5};
+      const auto best = std::max_element(separation.begin(), separation.end());
+      if (*best < -1e-9) {
+        throw std::runtime_error(
+            "reference rectangle intersects an occupied grid point");
+      }
+      if (*best > config.exact_constraint_range) continue;
+      constraints.push_back({knot, obstacle.x, obstacle.y,
+          static_cast<RectangleSide>(std::distance(separation.begin(), best))});
+    }
+  }
+  return constraints;
+}
+
+HybridCorridorResult BuildHybridCorridors(
+    const OccupancyGrid& map, const VehicleParameters& vehicle,
+    const TrajectoryOptimizerConfig& config, const Trajectory& reference,
+    const std::vector<bool>* forced_exact = nullptr) {
+  if (reference.size() != static_cast<std::size_t>(config.finite_elements + 1)) {
+    throw std::invalid_argument("reference must contain N_FE + 1 knots");
+  }
+  HybridCorridorResult result;
+  result.corridors.reserve(static_cast<std::size_t>(config.finite_elements));
+  const double disc_radius = vehicle.disc_radius();
+  for (int k = 1; k <= config.finite_elements; ++k) {
+    const auto& q = reference[static_cast<std::size_t>(k)];
+    const Pose2d pose = q.pose();
+    const double c = std::cos(q.theta), s = std::sin(q.theta);
+    const double xr = q.x + vehicle.rear_disc_offset() * c;
+    const double yr = q.y + vehicle.rear_disc_offset() * s;
+    const double xf = q.x + vehicle.front_disc_offset() * c;
+    const double yf = q.y + vehicle.front_disc_offset() * s;
+    const bool disc_collision = map.vehicleCollision(pose, vehicle);
+    const bool rectangle_collision = map.vehicleRectangleCollision(pose, vehicle);
+    if (rectangle_collision) {
+      throw std::runtime_error("reference rectangle lies in the obstacle map");
+    }
+    const double rectangle_clearance = RectangleClearance(
+        map, pose, vehicle, config.exact_geometry_clearance);
+    const bool forced = forced_exact &&
+        static_cast<std::size_t>(k) < forced_exact->size() &&
+        (*forced_exact)[static_cast<std::size_t>(k)];
+    const bool exact = config.use_hybrid_geometry &&
+        (forced || disc_collision ||
+         rectangle_clearance < config.exact_geometry_clearance ||
+         k == config.finite_elements);
+
+    CorridorPair pair;
+    pair.exact_geometry = exact;
+    pair.exact_reference = pose;
+    if (exact) {
+      pair.rear = {xr, xr, yr, yr};
+      pair.front = {xf, xf, yf, yf};
+      auto halfspaces = BuildRectangleHalfspaces(map, pose, vehicle, config, k);
+      result.halfspaces.insert(result.halfspaces.end(),
+                               halfspaces.begin(), halfspaces.end());
+      ++result.exact_knots;
+    } else {
+      pair.rear = GenerateLocalBox(map, xr, yr, disc_radius,
+                                   config.corridor_step, config.corridor_limit);
+      pair.front = GenerateLocalBox(map, xf, yf, disc_radius,
+                                    config.corridor_step, config.corridor_limit);
+      if (!pair.rear.valid() || !pair.front.valid() ||
+          map.inflatedBoxCollision(pair.rear, disc_radius) ||
+          map.inflatedBoxCollision(pair.front, disc_radius)) {
+        throw std::runtime_error("corridor seed lies in the dilated obstacle map");
+      }
+    }
+    result.corridors.push_back(pair);
+  }
+  return result;
+}
+
 class PaperBoxNlp final : public Ipopt::TNLP {
  public:
   PaperBoxNlp(const VehicleParameters& vehicle,
               const TrajectoryOptimizerConfig& config,
               const TrajectoryPoint& start, const TrajectoryPoint& goal,
               const std::vector<CorridorPair>& corridors,
+              const std::vector<RectangleHalfspace>& halfspaces,
               const Trajectory& guess, double guess_time,
               double map_xmin, double map_xmax,
               double map_ymin, double map_ymax)
       : vehicle_(vehicle), config_(config), start_(start), goal_(goal),
-        corridors_(corridors), guess_(guess), guess_time_(guess_time),
+        corridors_(corridors), halfspaces_(halfspaces), guess_(guess),
+        guess_time_(guess_time),
         map_xmin_(map_xmin), map_xmax_(map_xmax),
         map_ymin_(map_ymin), map_ymax_(map_ymax) {
     knots_ = static_cast<int>(guess_.size());
@@ -88,7 +246,8 @@ class PaperBoxNlp final : public Ipopt::TNLP {
 
   bool get_nlp_info(Ipopt::Index& n, Ipopt::Index& m, Ipopt::Index& nnz_jac_g,
                     Ipopt::Index& nnz_h_lag, IndexStyleEnum& index_style) override {
-    n = n_; m = 0; nnz_jac_g = 0; nnz_h_lag = 0; index_style = C_STYLE;
+    n = n_; m = static_cast<Ipopt::Index>(halfspaces_.size());
+    nnz_jac_g = 3 * m; nnz_h_lag = 0; index_style = C_STYLE;
     std::vector<double> x0(static_cast<std::size_t>(n_));
     get_starting_point(n_, true, x0.data(), false, nullptr, nullptr, 0, false, nullptr);
     std::vector<adouble> ax(static_cast<std::size_t>(n_));
@@ -103,7 +262,8 @@ class PaperBoxNlp final : public Ipopt::TNLP {
   }
 
   bool get_bounds_info(Ipopt::Index, Ipopt::Number* lower, Ipopt::Number* upper,
-                       Ipopt::Index, Ipopt::Number*, Ipopt::Number*) override {
+                       Ipopt::Index m, Ipopt::Number* g_lower,
+                       Ipopt::Number* g_upper) override {
     lower[0] = 0.1; upper[0] = kInfinity;
     for (int k = 0; k < knots_; ++k) {
       lower[Index(k, kX)] = map_xmin_; upper[Index(k, kX)] = map_xmax_;
@@ -115,16 +275,39 @@ class PaperBoxNlp final : public Ipopt::TNLP {
       lower[Index(k, kOmega)] = -vehicle_.max_steering_rate; upper[Index(k, kOmega)] = vehicle_.max_steering_rate;
       for (int v : {kXf, kXr}) { lower[Index(k, v)] = map_xmin_; upper[Index(k, v)] = map_xmax_; }
       for (int v : {kYf, kYr}) { lower[Index(k, v)] = map_ymin_; upper[Index(k, v)] = map_ymax_; }
-      if (k > 0) {
+      if (k > 0 && !corridors_[static_cast<std::size_t>(k - 1)].exact_geometry) {
         const auto& box = corridors_[static_cast<std::size_t>(k - 1)];
         lower[Index(k, kXf)] = box.front.xmin; upper[Index(k, kXf)] = box.front.xmax;
         lower[Index(k, kYf)] = box.front.ymin; upper[Index(k, kYf)] = box.front.ymax;
         lower[Index(k, kXr)] = box.rear.xmin;  upper[Index(k, kXr)] = box.rear.xmax;
         lower[Index(k, kYr)] = box.rear.ymin;  upper[Index(k, kYr)] = box.rear.ymax;
+      } else if (k > 0) {
+        const auto& reference =
+            corridors_[static_cast<std::size_t>(k - 1)].exact_reference;
+        lower[Index(k, kX)] = std::max(
+            lower[Index(k, kX)],
+            reference.x - config_.exact_position_trust_region);
+        upper[Index(k, kX)] = std::min(
+            upper[Index(k, kX)],
+            reference.x + config_.exact_position_trust_region);
+        lower[Index(k, kY)] = std::max(
+            lower[Index(k, kY)],
+            reference.y - config_.exact_position_trust_region);
+        upper[Index(k, kY)] = std::min(
+            upper[Index(k, kY)],
+            reference.y + config_.exact_position_trust_region);
+        lower[Index(k, kTheta)] =
+            reference.theta - config_.exact_heading_trust_region;
+        upper[Index(k, kTheta)] =
+            reference.theta + config_.exact_heading_trust_region;
       }
     }
     fixKnot(0, start_, true, lower, upper);
     fixKnot(knots_ - 1, goal_, false, lower, upper);
+    for (Ipopt::Index i = 0; i < m; ++i) {
+      g_lower[i] = config_.exact_constraint_margin;
+      g_upper[i] = kInfinity;
+    }
     return true;
   }
 
@@ -143,7 +326,7 @@ class PaperBoxNlp final : public Ipopt::TNLP {
       x[Index(k, kYf)] = q.y + vehicle_.front_disc_offset() * s;
       x[Index(k, kXr)] = q.x + vehicle_.rear_disc_offset() * c;
       x[Index(k, kYr)] = q.y + vehicle_.rear_disc_offset() * s;
-      if (k > 0) {
+      if (k > 0 && !corridors_[static_cast<std::size_t>(k - 1)].exact_geometry) {
         const auto& b = corridors_[static_cast<std::size_t>(k - 1)];
         x[Index(k, kXf)] = std::clamp(x[Index(k, kXf)], b.front.xmin, b.front.xmax);
         x[Index(k, kYf)] = std::clamp(x[Index(k, kYf)], b.front.ymin, b.front.ymax);
@@ -169,10 +352,43 @@ class PaperBoxNlp final : public Ipopt::TNLP {
                        [](double value) { return std::isfinite(value); });
   }
 
-  bool eval_g(Ipopt::Index, const Ipopt::Number*, bool,
-              Ipopt::Index, Ipopt::Number*) override { return true; }
-  bool eval_jac_g(Ipopt::Index, const Ipopt::Number*, bool, Ipopt::Index,
-                  Ipopt::Index, Ipopt::Index*, Ipopt::Index*, Ipopt::Number*) override {
+  bool eval_g(Ipopt::Index, const Ipopt::Number* x, bool,
+              Ipopt::Index m, Ipopt::Number* values) override {
+    for (Ipopt::Index i = 0; i < m; ++i) {
+      values[i] = halfspaceValue(halfspaces_[static_cast<std::size_t>(i)], x);
+    }
+    return true;
+  }
+  bool eval_jac_g(Ipopt::Index, const Ipopt::Number* x, bool, Ipopt::Index m,
+                  Ipopt::Index, Ipopt::Index* rows, Ipopt::Index* columns,
+                  Ipopt::Number* values) override {
+    for (Ipopt::Index i = 0; i < m; ++i) {
+      const auto& h = halfspaces_[static_cast<std::size_t>(i)];
+      const Ipopt::Index offset = 3 * i;
+      if (!values) {
+        rows[offset] = i; columns[offset] = Index(h.knot, kX);
+        rows[offset + 1] = i; columns[offset + 1] = Index(h.knot, kY);
+        rows[offset + 2] = i; columns[offset + 2] = Index(h.knot, kTheta);
+        continue;
+      }
+      const double theta = x[Index(h.knot, kTheta)];
+      const double c = std::cos(theta), s = std::sin(theta);
+      const double dx = h.obstacle_x - x[Index(h.knot, kX)];
+      const double dy = h.obstacle_y - x[Index(h.knot, kY)];
+      if (h.side == RectangleSide::kFront) {
+        values[offset] = -c; values[offset + 1] = -s;
+        values[offset + 2] = -dx * s + dy * c;
+      } else if (h.side == RectangleSide::kRear) {
+        values[offset] = c; values[offset + 1] = s;
+        values[offset + 2] = dx * s - dy * c;
+      } else if (h.side == RectangleSide::kLeft) {
+        values[offset] = s; values[offset + 1] = -c;
+        values[offset + 2] = -dx * c - dy * s;
+      } else {
+        values[offset] = -s; values[offset + 1] = c;
+        values[offset + 2] = dx * c + dy * s;
+      }
+    }
     return true;
   }
   bool eval_h(Ipopt::Index, const Ipopt::Number*, bool, Ipopt::Number,
@@ -212,6 +428,20 @@ class PaperBoxNlp final : public Ipopt::TNLP {
   }
 
  private:
+  double halfspaceValue(const RectangleHalfspace& h, const double* x) const {
+    const double theta = x[Index(h.knot, kTheta)];
+    const double c = std::cos(theta), s = std::sin(theta);
+    const double dx = h.obstacle_x - x[Index(h.knot, kX)];
+    const double dy = h.obstacle_y - x[Index(h.knot, kY)];
+    if (h.side == RectangleSide::kFront)
+      return dx * c + dy * s - vehicle_.wheelbase - vehicle_.front_overhang;
+    if (h.side == RectangleSide::kRear)
+      return -dx * c - dy * s - vehicle_.rear_overhang;
+    if (h.side == RectangleSide::kLeft)
+      return -dx * s + dy * c - vehicle_.width * 0.5;
+    return dx * s - dy * c - vehicle_.width * 0.5;
+  }
+
   void fixKnot(int knot, const TrajectoryPoint& q, bool fix_heading,
                double* lower, double* upper) const {
     const std::array<double, 7> values{q.x, q.y, q.theta, q.v, q.phi, q.a, q.omega};
@@ -268,6 +498,7 @@ class PaperBoxNlp final : public Ipopt::TNLP {
   TrajectoryOptimizerConfig config_;
   TrajectoryPoint start_, goal_;
   const std::vector<CorridorPair>& corridors_;
+  const std::vector<RectangleHalfspace>& halfspaces_;
   const Trajectory& guess_;
   double guess_time_;
   double map_xmin_, map_xmax_, map_ymin_, map_ymax_;
@@ -287,39 +518,19 @@ TrajectoryOptimizer::TrajectoryOptimizer(const OccupancyGrid& map,
                                          TrajectoryOptimizerConfig config)
     : map_(map), vehicle_(vehicle), config_(config) {
   if (config_.finite_elements < 2 || config_.corridor_step <= 0.0 ||
-      config_.corridor_limit <= 0.0 || config_.penalty_weight <= 0.0) {
+      config_.corridor_limit <= 0.0 || config_.penalty_weight <= 0.0 ||
+      config_.exact_geometry_clearance < 0.0 ||
+      config_.exact_constraint_range <= 0.0 ||
+      config_.exact_constraint_margin < 0.0 ||
+      config_.exact_position_trust_region <= 0.0 ||
+      config_.exact_heading_trust_region <= 0.0) {
     throw std::invalid_argument("invalid trajectory optimizer configuration");
   }
 }
 
 std::vector<CorridorPair> TrajectoryOptimizer::buildCorridors(
     const Trajectory& reference) const {
-  if (reference.size() != static_cast<std::size_t>(config_.finite_elements + 1)) {
-    throw std::invalid_argument("reference must contain N_FE + 1 knots");
-  }
-  std::vector<CorridorPair> corridors;
-  corridors.reserve(static_cast<std::size_t>(config_.finite_elements));
-  const double radius = vehicle_.disc_radius();
-  for (int k = 1; k <= config_.finite_elements; ++k) {
-    const auto& q = reference[static_cast<std::size_t>(k)];
-    const double c = std::cos(q.theta), s = std::sin(q.theta);
-    const double xr = q.x + vehicle_.rear_disc_offset() * c;
-    const double yr = q.y + vehicle_.rear_disc_offset() * s;
-    const double xf = q.x + vehicle_.front_disc_offset() * c;
-    const double yf = q.y + vehicle_.front_disc_offset() * s;
-    CorridorPair pair;
-    pair.rear = GenerateLocalBox(map_, xr, yr, radius,
-                                 config_.corridor_step, config_.corridor_limit);
-    pair.front = GenerateLocalBox(map_, xf, yf, radius,
-                                  config_.corridor_step, config_.corridor_limit);
-    if (!pair.rear.valid() || !pair.front.valid() ||
-        map_.inflatedBoxCollision(pair.rear, radius) ||
-        map_.inflatedBoxCollision(pair.front, radius)) {
-      throw std::runtime_error("corridor seed lies in the dilated obstacle map");
-    }
-    corridors.push_back(pair);
-  }
-  return corridors;
+  return BuildHybridCorridors(map_, vehicle_, config_, reference).corridors;
 }
 
 Trajectory TrajectoryOptimizer::formInitialGuess(const PlanResult& path,
@@ -417,13 +628,19 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     result.message = e.what(); return result;
   }
 
+  std::vector<bool> forced_exact(
+      static_cast<std::size_t>(config_.finite_elements + 1), false);
   for (int iteration = 1; iteration <= config_.max_outer_iterations; ++iteration) {
-    std::vector<CorridorPair> corridors;
-    try { corridors = buildCorridors(guess); }
+    HybridCorridorResult geometry;
+    try {
+      geometry = BuildHybridCorridors(
+          map_, vehicle_, config_, guess, &forced_exact);
+    }
     catch (const std::exception& e) { result.message = e.what(); return result; }
 
     Ipopt::SmartPtr<PaperBoxNlp> problem = new PaperBoxNlp(
-        vehicle_, config_, start, goal, corridors, guess, guess_time,
+        vehicle_, config_, start, goal, geometry.corridors,
+        geometry.halfspaces, guess, guess_time,
         map_.origin_x(), map_.max_x(), map_.origin_y(), map_.max_y());
     Ipopt::SmartPtr<Ipopt::IpoptApplication> app = IpoptApplicationFactory();
     app->Options()->SetIntegerValue("print_level", config_.ipopt_print_level);
@@ -453,8 +670,24 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     result.objective = problem->objective();
     result.solver_status = problem->status();
     result.outer_iterations = iteration;
+    result.exact_geometry_knots = geometry.exact_knots;
+    result.exact_geometry_constraints = geometry.halfspaces.size();
     result.success = true;
-    if (result.infeasibility < config_.infeasibility_tolerance) {
+    bool rectangle_collision = false;
+    for (std::size_t k = 1; k < result.trajectory.size(); ++k) {
+      if (!map_.vehicleRectangleCollision(result.trajectory[k].pose(), vehicle_))
+        continue;
+      forced_exact[k] = true;
+      rectangle_collision = true;
+    }
+    if (rectangle_collision && iteration < config_.max_outer_iterations) {
+      // The NLP moved a previously ordinary node outside its conservative
+      // corridor model.  Keep the last safe reference and promote the failed
+      // node to exact geometry on the next outer iteration.
+      continue;
+    }
+    if (!rectangle_collision &&
+        result.infeasibility < config_.infeasibility_tolerance) {
       result.converged = true;
       result.message = "Algorithm 3 converged";
       return result;
@@ -462,7 +695,14 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     guess = result.trajectory;
     guess_time = result.final_time;
   }
-  result.message = "Algorithm 3 reached iter_max before epsilon_tol";
+  const bool final_collision = std::any_of(
+      result.trajectory.begin(), result.trajectory.end(),
+      [&](const TrajectoryPoint& q) {
+        return map_.vehicleRectangleCollision(q.pose(), vehicle_);
+      });
+  result.message = final_collision
+      ? "Algorithm 3 reached iter_max with exact-rectangle collision"
+      : "Algorithm 3 reached iter_max before epsilon_tol";
   return result;
 }
 

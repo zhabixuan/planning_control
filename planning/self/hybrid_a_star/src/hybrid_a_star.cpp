@@ -178,12 +178,25 @@ HybridAStar::HybridAStar(const OccupancyGrid& map, VehicleParameters vehicle,
 PlanResult HybridAStar::plan(const Pose2d& start, const Pose2d& goal) const {
   PlanResult result;
   const auto collides = [&](const Pose2d& p) {
+    if (config_.use_hybrid_geometry) {
+      if (!map_.vehicleCollision(p, vehicle_)) return false;
+      const bool rectangle_collision = map_.vehicleRectangleCollision(p, vehicle_);
+      if (!rectangle_collision) ++result.two_disc_false_positive_checks;
+      return rectangle_collision;
+    }
     return config_.use_two_disc_collision
         ? map_.vehicleCollision(p, vehicle_)
         : map_.vehicleRectangleCollision(p, vehicle_);
   };
-  if (collides(start) || collides(goal)) {
-    result.message = "start or goal is in collision";
+  const bool start_collision = collides(start);
+  const bool goal_collision = collides(goal);
+  if (start_collision || goal_collision) {
+    if (start_collision && goal_collision)
+      result.message = "start and goal rectangles are in collision";
+    else if (start_collision)
+      result.message = "start rectangle is in collision";
+    else
+      result.message = "goal rectangle is in collision";
     return result;
   }
   // The non-holonomic collision check is applied to every primitive.  The 2-D

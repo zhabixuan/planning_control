@@ -133,15 +133,21 @@ class OccupancyGrid {
     const double front = vehicle.wheelbase + vehicle.front_overhang;
     const double half_width = vehicle.width * 0.5;
     const double radius = std::hypot(std::max(rear, front), half_width);
+    const double c = std::cos(pose.theta), s = std::sin(pose.theta);
+    for (double longitudinal : {-rear, front}) {
+      for (double lateral : {-half_width, half_width}) {
+        const double x = pose.x + longitudinal * c - lateral * s;
+        const double y = pose.y + longitudinal * s + lateral * c;
+        if (x < origin_x_ || x > max_x() || y < origin_y_ || y > max_y())
+          return true;
+      }
+    }
     int ix0, iy0, ix1, iy1;
     worldToGrid(pose.x - radius, pose.y - radius, &ix0, &iy0);
     worldToGrid(pose.x + radius, pose.y + radius, &ix1, &iy1);
-    if (pose.x - radius < origin_x_ || pose.y - radius < origin_y_ ||
-        pose.x + radius > max_x() || pose.y + radius > max_y()) return true;
     ix0 = std::max(0, ix0); iy0 = std::max(0, iy0);
     ix1 = std::min(static_cast<int>(width_) - 1, ix1);
     iy1 = std::min(static_cast<int>(height_) - 1, iy1);
-    const double c = std::cos(pose.theta), s = std::sin(pose.theta);
     for (int iy = iy0; iy <= iy1; ++iy) for (int ix = ix0; ix <= ix1; ++ix) {
       if (!occupied(ix, iy)) continue;
       const auto p = gridCenter(ix, iy);

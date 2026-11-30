@@ -49,6 +49,36 @@ int main() {
     Require(c.rear.valid(), "invalid rear-disc corridor");
   }
 
+  // Improvement 1 regression: the conservative rear disc sees this obstacle,
+  // while the exact rectangle has 0.1 m of lateral clearance.  Corridor
+  // construction must recover with local exact geometry instead of throwing.
+  OccupancyGrid narrow_map(160, 120, 0.1);
+  const Pose2d narrow_pose{5.0, 5.0, 0.0};
+  int obstacle_x = 0, obstacle_y = 0;
+  Require(narrow_map.worldToGrid(
+              narrow_pose.x + vehicle.rear_disc_offset(),
+              narrow_pose.y + vehicle.width * 0.5 + 0.10,
+              &obstacle_x, &obstacle_y),
+          "failed to place hybrid-geometry regression obstacle");
+  narrow_map.setOccupied(obstacle_x, obstacle_y);
+  Require(narrow_map.vehicleCollision(narrow_pose, vehicle),
+          "regression obstacle should collide with the conservative discs");
+  Require(!narrow_map.vehicleRectangleCollision(narrow_pose, vehicle),
+          "regression obstacle should not collide with the exact rectangle");
+  TrajectoryOptimizerConfig hybrid_config;
+  hybrid_config.finite_elements = 2;
+  hybrid_config.corridor_limit = 1.0;
+  TrajectoryOptimizer hybrid_optimizer(narrow_map, vehicle, hybrid_config);
+  Trajectory narrow_reference(3);
+  for (auto& q : narrow_reference) {
+    q.x = narrow_pose.x; q.y = narrow_pose.y; q.theta = narrow_pose.theta;
+  }
+  const auto hybrid_corridors = hybrid_optimizer.buildCorridors(narrow_reference);
+  Require(hybrid_corridors.size() == 2,
+          "hybrid corridor recovery returned wrong corridor count");
+  Require(hybrid_corridors.front().exact_geometry,
+          "two-disc false positive did not trigger exact geometry");
+
   PlanResult straight;
   straight.success = true;
   for (int i = 0; i <= 18; ++i) {

@@ -85,6 +85,9 @@ struct PlanResult {
   std::vector<int> directions;  // +1 forward, -1 reverse; one per pose.
   std::size_t expanded_nodes = 0;
   double cost = 0.0;
+  // Number of collision checks for which the conservative discs reported a
+  // collision but the exact rectangle was free.
+  std::size_t two_disc_false_positive_checks = 0;
   std::string message;
 };
 
@@ -99,6 +102,8 @@ struct OptimizationResult {
   std::vector<double> infeasibility_history;
   int outer_iterations = 0;
   int solver_status = -1;
+  std::size_t exact_geometry_knots = 0;
+  std::size_t exact_geometry_constraints = 0;
   std::string message;
 };
 

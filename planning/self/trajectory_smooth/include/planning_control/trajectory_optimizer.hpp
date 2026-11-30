@@ -17,11 +17,21 @@ struct TrajectoryOptimizerConfig {
   int max_outer_iterations = 10;  // iter_max, Algorithm 3
   int max_inner_iterations = 300;
   int ipopt_print_level = 0;
+  // Improvement 1: recover conservative two-disc corridor failures with
+  // reference-induced exact-rectangle separating half-spaces.
+  bool use_hybrid_geometry = true;
+  double exact_geometry_clearance = 0.20;
+  double exact_constraint_range = 1.50;
+  double exact_constraint_margin = 0.01;
+  double exact_position_trust_region = 0.35;
+  double exact_heading_trust_region = 0.20;
 };
 
 struct CorridorPair {
   AxisAlignedBox rear;
   AxisAlignedBox front;
+  bool exact_geometry = false;
+  Pose2d exact_reference;
 };
 
 class TrajectoryOptimizer {

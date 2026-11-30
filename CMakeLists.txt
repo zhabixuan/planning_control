@@ -11,13 +11,13 @@ pkg_check_modules(OMPL REQUIRED IMPORTED_TARGET ompl)
 find_package(Eigen3 REQUIRED)
 
 add_library(planning_control
-  planning/hybrid_a_star/src/hybrid_a_star.cpp
-  planning/trajectory_smooth/src/trajectory_optimizer.cpp
+  planning/self/hybrid_a_star/src/hybrid_a_star.cpp
+  planning/self/trajectory_smooth/src/trajectory_optimizer.cpp
   control/src/artificial_reference_nmpc.cpp)
 target_include_directories(planning_control PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/hybrid_a_star/include>
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/trajectory_smooth/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/self/hybrid_a_star/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/self/trajectory_smooth/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/control/include>)
 target_link_libraries(planning_control PUBLIC
   Eigen3::Eigen PkgConfig::IPOPT PkgConfig::OMPL adolc)
