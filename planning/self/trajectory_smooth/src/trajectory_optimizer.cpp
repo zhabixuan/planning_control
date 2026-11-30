@@ -931,6 +931,21 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
   }
   result.initial_knots = guess.size();
   result.final_knots = guess.size();
+  OptimizationResult best_swept_safe;
+  bool has_swept_safe_archive = false;
+  const auto restore_swept_safe_archive =
+      [&](const std::string& message) -> OptimizationResult {
+    const int completed_iterations = result.outer_iterations;
+    const int completed_refinements = result.mesh_refinements;
+    const auto full_history = result.infeasibility_history;
+    result = best_swept_safe;
+    result.outer_iterations = completed_iterations;
+    result.mesh_refinements = completed_refinements;
+    result.infeasibility_history = full_history;
+    result.converged = result.infeasibility < config_.infeasibility_tolerance;
+    result.message = message;
+    return result;
+  };
 
   std::vector<bool> forced_exact(guess.size(), false);
   // A mesh-refinement solve is additional work introduced by improvement 3;
@@ -1011,6 +1026,18 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     result.maximum_swept_curvature = swept.report.maximum_curvature;
     result.maximum_dynamic_defect = swept.report.maximum_dynamic_defect;
 
+    // Mesh refinement and later penalty iterations may move an already safe
+    // trajectory back across an obstacle corner.  Preserve the lowest-defect
+    // continuously verified intermediate without changing the NLP or adding
+    // solve time, and use it only if the final iterate is unsafe.
+    if (!rectangle_collision && result.continuous_collision_free &&
+        result.swept_curvature_feasible &&
+        (!has_swept_safe_archive ||
+         result.infeasibility < best_swept_safe.infeasibility)) {
+      best_swept_safe = result;
+      has_swept_safe_archive = true;
+    }
+
     if (rectangle_collision &&
         iteration < config_.max_outer_iterations + result.mesh_refinements) {
       // The NLP moved a previously ordinary node outside its conservative
@@ -1058,6 +1085,13 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
       [&](const TrajectoryPoint& q) {
         return map_.vehicleRectangleCollision(q.pose(), vehicle_);
       });
+  if ((final_collision || !result.continuous_collision_free ||
+       !result.swept_curvature_feasible) && has_swept_safe_archive) {
+    return restore_swept_safe_archive(
+        best_swept_safe.infeasibility < config_.infeasibility_tolerance
+            ? "Algorithm 3 returned archived continuously safe converged iterate"
+            : "Algorithm 3 returned best archived continuously safe iterate");
+  }
   if (final_collision) {
     result.message = "Algorithm 3 reached iter_max with exact-rectangle collision";
   } else if (!result.continuous_collision_free) {

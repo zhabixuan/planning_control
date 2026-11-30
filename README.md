@@ -32,7 +32,11 @@ collision, and failed/conservative disc corridors are recovered with local
 reference-induced rectangle half-spaces. The trajectory optimizer now uses an
 event-driven non-uniform time mesh, independently validates the exact rectangle
 between knots, and locally inserts knots and warm-starts the NLP when swept
-collision or a large local defect is found. Multi-seed search and the
+collision or a large local defect is found. It also preserves the lowest-defect
+continuously verified intermediate as a safety fallback if a later penalty
+iteration reintroduces a swept collision; this fallback remains non-converged
+unless it independently satisfies the original infeasibility tolerance.
+Multi-seed search and the
 penalty-schedule changes remain disabled.
 
 ## Build and run
