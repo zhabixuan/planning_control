@@ -45,6 +45,12 @@ struct CaseMetrics {
   std::size_t disc_false_positive_checks = 0;
   std::size_t exact_geometry_knots = 0, exact_geometry_constraints = 0;
   std::size_t rectangle_collision_knots = 0;
+  bool continuous_collision_free = false, swept_curvature_feasible = false;
+  std::size_t swept_checked_samples = 0, swept_collision_intervals = 0;
+  std::size_t initial_knots = 0, final_knots = 0;
+  int mesh_refinements = 0;
+  double minimum_swept_clearance = planning_control::kInfinity;
+  double maximum_swept_curvature = 0.0, maximum_dynamic_defect = 0.0;
   int outer_iterations = 0;
   double coarse_ms = 0.0, optimization_ms = 0.0;
   double final_time = 0.0, infeasibility = planning_control::kInfinity;
@@ -272,13 +278,18 @@ std::string JoinHistory(const std::vector<double>& values) {
 
 void WriteSummaryCsv(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
   std::ofstream out(file);
-  out << "case,coarse_success,optimization_success,converged,expanded_nodes,coarse_points,optimized_points,disc_false_positive_checks,exact_geometry_knots,exact_geometry_constraints,rectangle_collision_knots,outer_iterations,coarse_ms,optimization_ms,total_ms,coarse_s,optimization_s,total_s,final_time,infeasibility,message,infeasibility_history\n";
+  out << "case,coarse_success,optimization_success,converged,expanded_nodes,coarse_points,optimized_points,disc_false_positive_checks,exact_geometry_knots,exact_geometry_constraints,rectangle_collision_knots,continuous_collision_free,swept_curvature_feasible,swept_checked_samples,swept_collision_intervals,minimum_swept_clearance,maximum_swept_curvature,maximum_dynamic_defect,initial_knots,final_knots,mesh_refinements,outer_iterations,coarse_ms,optimization_ms,total_ms,coarse_s,optimization_s,total_s,final_time,infeasibility,message,infeasibility_history\n";
   for (const auto& m : metrics) {
     const double total_ms = m.coarse_ms + m.optimization_ms;
     out << m.id << ',' << m.coarse_success << ',' << m.optimization_success << ',' << m.converged
         << ',' << m.expanded << ',' << m.coarse_points << ',' << m.optimized_points << ','
         << m.disc_false_positive_checks << ',' << m.exact_geometry_knots << ','
         << m.exact_geometry_constraints << ',' << m.rectangle_collision_knots << ','
+        << m.continuous_collision_free << ',' << m.swept_curvature_feasible << ','
+        << m.swept_checked_samples << ',' << m.swept_collision_intervals << ','
+        << m.minimum_swept_clearance << ',' << m.maximum_swept_curvature << ','
+        << m.maximum_dynamic_defect << ',' << m.initial_knots << ','
+        << m.final_knots << ',' << m.mesh_refinements << ','
         << m.outer_iterations << ',' << m.coarse_ms << ','
         << m.optimization_ms << ',' << total_ms << ','
         << m.coarse_ms / 1000.0 << ',' << m.optimization_ms / 1000.0 << ','
@@ -339,9 +350,10 @@ void WriteIndex(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
 int main(int argc, char** argv) {
   const fs::path input = argc > 1 ? argv[1] : "ParkingBenchmarkCases";
   const fs::path output = argc > 2 ? argv[2] : "output/parking_benchmark_hybrid_a_star";
-  const std::string mode = argc > 3 ? argv[3] : "improvement1";
-  if (mode != "baseline" && mode != "improvement1") {
-    std::cerr << "Mode must be 'baseline' or 'improvement1'\n";
+  const std::string mode = argc > 3 ? argv[3] : "improvement3";
+  if (mode != "baseline" && mode != "improvement1" &&
+      mode != "improvement3") {
+    std::cerr << "Mode must be 'baseline', 'improvement1', or 'improvement3'\n";
     return 1;
   }
   fs::create_directories(output);
@@ -351,9 +363,10 @@ int main(int argc, char** argv) {
   search.max_expansions = 350000;
   TrajectoryOptimizerConfig optimization;  // Paper Table I defaults.
   optimization.ipopt_print_level = 0;
-  const bool use_hybrid_geometry = mode == "improvement1";
+  const bool use_hybrid_geometry = mode != "baseline";
   search.use_hybrid_geometry = use_hybrid_geometry;
   optimization.use_hybrid_geometry = use_hybrid_geometry;
+  optimization.use_adaptive_mesh = mode == "improvement3";
   std::vector<CaseMetrics> all_metrics;
   int case_count = 0;
   while (fs::exists(input / ("Case" + std::to_string(case_count + 1) + ".csv"))) ++case_count;
@@ -390,6 +403,16 @@ int main(int argc, char** argv) {
         metrics.outer_iterations = optimized.outer_iterations; metrics.final_time = optimized.final_time;
         metrics.exact_geometry_knots = optimized.exact_geometry_knots;
         metrics.exact_geometry_constraints = optimized.exact_geometry_constraints;
+        metrics.continuous_collision_free = optimized.continuous_collision_free;
+        metrics.swept_curvature_feasible = optimized.swept_curvature_feasible;
+        metrics.swept_checked_samples = optimized.swept_checked_samples;
+        metrics.swept_collision_intervals = optimized.swept_collision_intervals;
+        metrics.minimum_swept_clearance = optimized.minimum_swept_clearance;
+        metrics.maximum_swept_curvature = optimized.maximum_swept_curvature;
+        metrics.maximum_dynamic_defect = optimized.maximum_dynamic_defect;
+        metrics.initial_knots = optimized.initial_knots;
+        metrics.final_knots = optimized.final_knots;
+        metrics.mesh_refinements = optimized.mesh_refinements;
         metrics.infeasibility = optimized.infeasibility; metrics.message = optimized.message;
         metrics.rectangle_collision_knots = static_cast<std::size_t>(std::count_if(
             optimized.trajectory.begin(), optimized.trajectory.end(),

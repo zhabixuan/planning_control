@@ -25,6 +25,19 @@ struct TrajectoryOptimizerConfig {
   double exact_constraint_margin = 0.01;
   double exact_position_trust_region = 0.35;
   double exact_heading_trust_region = 0.20;
+
+  // Improvement 3: event-driven non-uniform time mesh followed by an
+  // independent exact-rectangle swept-motion check and local mesh refinement.
+  bool use_adaptive_mesh = true;
+  double adaptive_clearance_threshold = 0.40;
+  double swept_translation_step = 0.10;
+  double swept_heading_step = 0.025;
+  double dynamic_defect_tolerance = 0.15;
+  double dynamic_refinement_activation = 1.0e-4;
+  double curvature_tolerance = 0.05;
+  int max_mesh_refinements = 4;
+  int max_refinement_knots_per_iteration = 4;
+  int max_finite_elements = 80;
 };
 
 struct CorridorPair {
@@ -32,6 +45,16 @@ struct CorridorPair {
   AxisAlignedBox front;
   bool exact_geometry = false;
   Pose2d exact_reference;
+};
+
+struct SweptValidationReport {
+  bool collision_free = true;
+  bool curvature_feasible = true;
+  std::size_t checked_samples = 0;
+  std::size_t collision_intervals = 0;
+  double minimum_clearance = kInfinity;
+  double maximum_curvature = 0.0;
+  double maximum_dynamic_defect = 0.0;
 };
 
 class TrajectoryOptimizer {
@@ -46,6 +69,12 @@ class TrajectoryOptimizer {
                               const TrajectoryPoint& goal) const;
 
   std::vector<CorridorPair> buildCorridors(const Trajectory& reference) const;
+
+  // Independent of the NLP collision constraints.  Every interval is
+  // adaptively interpolated until both translation and heading increments are
+  // below their configured limits, then checked with the exact rectangle.
+  SweptValidationReport validateSweptTrajectory(
+      const Trajectory& trajectory) const;
 
  private:
   Trajectory formInitialGuess(const PlanResult& path,

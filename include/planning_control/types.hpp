@@ -104,6 +104,16 @@ struct OptimizationResult {
   int solver_status = -1;
   std::size_t exact_geometry_knots = 0;
   std::size_t exact_geometry_constraints = 0;
+  bool continuous_collision_free = false;
+  bool swept_curvature_feasible = false;
+  std::size_t swept_checked_samples = 0;
+  std::size_t swept_collision_intervals = 0;
+  double minimum_swept_clearance = kInfinity;
+  double maximum_swept_curvature = 0.0;
+  double maximum_dynamic_defect = 0.0;
+  std::size_t initial_knots = 0;
+  std::size_t final_knots = 0;
+  int mesh_refinements = 0;
   std::string message;
 };
 

@@ -25,12 +25,15 @@ The default vehicle and optimization parameters reproduce Table I: 50 finite
 elements, `Delta s=0.1 m`, `L_limit=10 m`, `w=1e-2`, `w_penalty=1e9`,
 `epsilon_tol=1e-6`, and `iter_max=10`.
 
-`planning/self` additionally implements innovation 1 from
-`docs/planning_self_unstructured_parking_innovation.md`: two-disc collision is
+`planning/self` implements innovations 1 and 3 from
+`docs/planning_self_unstructured_parking_innovation.md`. Two-disc collision is
 used as a fast conservative pre-check, exact rectangles decide final search
 collision, and failed/conservative disc corridors are recovered with local
-reference-induced rectangle half-spaces. No multi-seed search, adaptive mesh,
-or penalty-schedule changes are enabled.
+reference-induced rectangle half-spaces. The trajectory optimizer now uses an
+event-driven non-uniform time mesh, independently validates the exact rectangle
+between knots, and locally inserts knots and warm-starts the NLP when swept
+collision or a large local defect is found. Multi-seed search and the
+penalty-schedule changes remain disabled.
 
 ## Build and run
 
@@ -50,7 +53,7 @@ SVG/CSV/HTML results:
 planning_control/build/parking_benchmark \
   planning_control/ParkingBenchmarkCases \
   planning_control/output/parking_benchmark_hybrid_a_star \
-  improvement1
+  improvement3
 
 planning_control/build/artificial_reference_nmpc_benchmark \
   planning_control/ParkingBenchmarkCases \
@@ -79,13 +82,14 @@ Run the planner on TPCAP with:
 ```bash
 planning_control/build/parking_benchmark \
   planning_control/datasets/TPCAP2022/cases \
-  planning_control/output/tpcap2022_hybrid_a_star \
-  improvement1
+  planning_control/output/tpcap2022_improvement3 \
+  improvement3
 ```
 
-The optional fourth argument is `improvement1` (default) or `baseline`; the
-latter disables hybrid geometry in both Hybrid A* and the trajectory optimizer
-for a reproducible ablation.
+The optional fourth argument is `improvement3` (default), `improvement1`, or
+`baseline`. `improvement1` keeps the hybrid geometry but disables the adaptive
+mesh, providing a single-module ablation for improvement 3. `baseline` disables
+both additions.
 
 The public one-shot API is `planning_control::ParkingPlanner`. The occupancy
 grid is deliberately middleware-neutral; populate it from a file, perception
@@ -99,6 +103,7 @@ reference, closed-loop trajectory, vehicle footprints, tracking errors,
 controls, explicit clearance, and IPOPT solve time.
 
 `OptimizationResult::success` means IPOPT produced a usable intermediate
-solution. `OptimizationResult::converged` additionally means the paper's
-`psi_infeasibility < epsilon_tol` stopping condition was met. A result that
-reaches `iter_max` remains explicitly marked non-converged.
+solution. With improvement 3 enabled, `OptimizationResult::converged` requires
+both the paper's `psi_infeasibility < epsilon_tol` condition and an independent
+collision-free, curvature-feasible swept validation. A result that reaches the
+iteration or mesh-refinement limit remains explicitly marked non-converged.

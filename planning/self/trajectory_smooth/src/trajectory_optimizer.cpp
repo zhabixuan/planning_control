@@ -37,12 +37,40 @@ struct HybridCorridorResult {
   std::size_t exact_knots = 0;
 };
 
+enum class MeshViolationKind { kCollision, kCurvature, kDynamicDefect };
+
+struct MeshViolation {
+  std::size_t interval = 0;
+  double ratio = 0.5;
+  double severity = 0.0;
+  MeshViolationKind kind = MeshViolationKind::kCollision;
+};
+
+struct SweptValidationDetail {
+  SweptValidationReport report;
+  std::vector<MeshViolation> violations;
+};
+
 int Index(int knot, int variable) { return 1 + knot * kVariablesPerKnot + variable; }
 
 double Lerp(double a, double b, double ratio) { return a + ratio * (b - a); }
 
 double ContinuousHeading(double reference, double heading) {
   return reference + NormalizeAngle(heading - reference);
+}
+
+TrajectoryPoint InterpolatePoint(const TrajectoryPoint& from,
+                                 const TrajectoryPoint& to, double ratio) {
+  TrajectoryPoint q;
+  q.x = Lerp(from.x, to.x, ratio);
+  q.y = Lerp(from.y, to.y, ratio);
+  q.theta = Lerp(from.theta, ContinuousHeading(from.theta, to.theta), ratio);
+  q.v = Lerp(from.v, to.v, ratio);
+  q.phi = Lerp(from.phi, to.phi, ratio);
+  q.a = Lerp(from.a, to.a, ratio);
+  q.omega = Lerp(from.omega, to.omega, ratio);
+  q.t = Lerp(from.t, to.t, ratio);
+  return q;
 }
 
 AxisAlignedBox GenerateLocalBox(const OccupancyGrid& map, double x, double y,
@@ -114,6 +142,206 @@ double RectangleClearance(const OccupancyGrid& map, const Pose2d& pose,
   return clearance;
 }
 
+double IntervalDynamicDefect(const TrajectoryPoint& from,
+                             const TrajectoryPoint& to,
+                             const VehicleParameters& vehicle) {
+  const double dt = to.t - from.t;
+  if (dt <= 1e-9) return kInfinity;
+  const double predicted_x = from.x + dt * from.v * std::cos(from.theta);
+  const double predicted_y = from.y + dt * from.v * std::sin(from.theta);
+  const double predicted_theta = from.theta +
+      dt * from.v * std::tan(from.phi) / vehicle.wheelbase;
+  const double predicted_v = from.v + dt * from.a;
+  const double predicted_phi = from.phi + dt * from.omega;
+  const double position_error = std::hypot(to.x - predicted_x,
+                                           to.y - predicted_y);
+  const double heading_error = std::abs(
+      ContinuousHeading(predicted_theta, to.theta) - predicted_theta);
+  return std::sqrt(position_error * position_error +
+                   std::pow(vehicle.wheelbase * heading_error, 2) +
+                   std::pow(to.v - predicted_v, 2) +
+                   std::pow(to.phi - predicted_phi, 2));
+}
+
+SweptValidationDetail ValidateSweptTrajectory(
+    const OccupancyGrid& map, const VehicleParameters& vehicle,
+    const TrajectoryOptimizerConfig& config, const Trajectory& trajectory,
+    bool collect_violations) {
+  SweptValidationDetail detail;
+  if (trajectory.size() < 2) {
+    detail.report.collision_free = false;
+    detail.report.curvature_feasible = false;
+    return detail;
+  }
+  const double curvature_limit =
+      std::tan(vehicle.max_steering) / vehicle.wheelbase;
+  for (std::size_t interval = 0; interval + 1 < trajectory.size(); ++interval) {
+    const auto& from = trajectory[interval];
+    const auto& to = trajectory[interval + 1];
+    const double distance = std::hypot(to.x - from.x, to.y - from.y);
+    const double heading_change = std::abs(
+        ContinuousHeading(from.theta, to.theta) - from.theta);
+    const int samples = std::max({1,
+        static_cast<int>(std::ceil(distance / config.swept_translation_step)),
+        static_cast<int>(std::ceil(heading_change / config.swept_heading_step))});
+    bool interval_collision = false;
+    double first_collision_ratio = 0.5;
+    for (int sample = 0; sample <= samples; ++sample) {
+      if (interval > 0 && sample == 0) continue;
+      const double ratio = static_cast<double>(sample) / samples;
+      const auto q = InterpolatePoint(from, to, ratio);
+      ++detail.report.checked_samples;
+      const double curvature =
+          std::abs(std::tan(q.phi) / vehicle.wheelbase);
+      detail.report.maximum_curvature = std::max(
+          detail.report.maximum_curvature, curvature);
+      if (curvature > curvature_limit + config.curvature_tolerance) {
+        detail.report.curvature_feasible = false;
+        if (collect_violations) {
+          detail.violations.push_back(
+              {interval, ratio, curvature - curvature_limit,
+               MeshViolationKind::kCurvature});
+        }
+      }
+      const bool collision = map.vehicleRectangleCollision(q.pose(), vehicle);
+      if (collision && !interval_collision) {
+        interval_collision = true;
+        first_collision_ratio = std::clamp(ratio, 0.05, 0.95);
+      }
+      const double clearance = RectangleClearance(
+          map, q.pose(), vehicle, config.adaptive_clearance_threshold);
+      detail.report.minimum_clearance = std::min(
+          detail.report.minimum_clearance, collision ? 0.0 : clearance);
+    }
+    if (interval_collision) {
+      detail.report.collision_free = false;
+      ++detail.report.collision_intervals;
+      if (collect_violations) {
+        detail.violations.push_back({interval, first_collision_ratio,
+                                     1.0e6, MeshViolationKind::kCollision});
+      }
+    }
+
+    const double defect = IntervalDynamicDefect(from, to, vehicle);
+    detail.report.maximum_dynamic_defect = std::max(
+        detail.report.maximum_dynamic_defect, defect);
+    if (collect_violations && std::isfinite(defect) &&
+        defect > config.dynamic_defect_tolerance) {
+      detail.violations.push_back(
+          {interval, 0.5, defect, MeshViolationKind::kDynamicDefect});
+    }
+  }
+  std::sort(detail.violations.begin(), detail.violations.end(),
+            [](const MeshViolation& lhs, const MeshViolation& rhs) {
+              if (lhs.severity != rhs.severity)
+                return lhs.severity > rhs.severity;
+              return lhs.interval < rhs.interval;
+            });
+  return detail;
+}
+
+std::vector<double> MeshFractions(const Trajectory& trajectory,
+                                  double final_time) {
+  std::vector<double> fractions(trajectory.size() - 1, 0.0);
+  double sum = 0.0;
+  for (std::size_t k = 0; k < fractions.size(); ++k) {
+    fractions[k] = std::max(1.0e-6,
+        (trajectory[k + 1].t - trajectory[k].t) / std::max(final_time, 0.1));
+    sum += fractions[k];
+  }
+  for (double& fraction : fractions) fraction /= sum;
+  return fractions;
+}
+
+double FindSafeInsertionRatio(const OccupancyGrid& map,
+                              const VehicleParameters& vehicle,
+                              const TrajectoryPoint& from,
+                              const TrajectoryPoint& to,
+                              double preferred_ratio) {
+  std::vector<double> candidates;
+  candidates.reserve(41);
+  candidates.push_back(std::clamp(preferred_ratio, 0.02, 0.98));
+  for (int i = 1; i < 20; ++i) {
+    const double ratio = 0.05 * i;
+    if (std::abs(ratio - preferred_ratio) > 1.0e-9)
+      candidates.push_back(ratio);
+  }
+  candidates.push_back(0.01);
+  candidates.push_back(0.99);
+  std::sort(candidates.begin() + 1, candidates.end(),
+            [preferred_ratio](double lhs, double rhs) {
+              return std::abs(lhs - preferred_ratio) <
+                     std::abs(rhs - preferred_ratio);
+            });
+  for (double ratio : candidates) {
+    if (!map.vehicleRectangleCollision(
+            InterpolatePoint(from, to, ratio).pose(), vehicle))
+      return ratio;
+  }
+  return 0.01;
+}
+
+std::size_t RefineMesh(const OccupancyGrid& map,
+                       const VehicleParameters& vehicle,
+                       const TrajectoryOptimizerConfig& config,
+                       const Trajectory& solution,
+                       const Trajectory& safe_reference,
+                       const std::vector<MeshViolation>& violations,
+                       const std::vector<bool>& forced_exact,
+                       Trajectory* refined,
+                       std::vector<bool>* refined_forced_exact) {
+  const std::size_t capacity = static_cast<std::size_t>(
+      config.max_finite_elements - (static_cast<int>(solution.size()) - 1));
+  const std::size_t limit = std::min(
+      capacity, static_cast<std::size_t>(config.max_refinement_knots_per_iteration));
+  std::vector<const MeshViolation*> selected(solution.size() - 1, nullptr);
+  std::size_t selected_count = 0;
+  for (const auto& violation : violations) {
+    if (selected_count >= limit) break;
+    if (violation.interval >= selected.size() || selected[violation.interval])
+      continue;
+    selected[violation.interval] = &violation;
+    ++selected_count;
+  }
+  if (selected_count == 0) return 0;
+
+  refined->clear();
+  refined_forced_exact->clear();
+  refined->reserve(solution.size() + selected_count);
+  refined_forced_exact->reserve(solution.size() + selected_count);
+  refined->push_back(solution.front());
+  refined_forced_exact->push_back(
+      !forced_exact.empty() && forced_exact.front());
+  for (std::size_t interval = 0; interval + 1 < solution.size(); ++interval) {
+    if (selected[interval]) {
+      const auto& violation = *selected[interval];
+      double ratio = violation.ratio;
+      TrajectoryPoint inserted;
+      if (violation.kind == MeshViolationKind::kCollision &&
+          safe_reference.size() == solution.size()) {
+        ratio = FindSafeInsertionRatio(
+            map, vehicle, safe_reference[interval],
+            safe_reference[interval + 1], ratio);
+        inserted = InterpolatePoint(safe_reference[interval],
+                                    safe_reference[interval + 1], ratio);
+        inserted.t = Lerp(solution[interval].t,
+                          solution[interval + 1].t, ratio);
+      } else {
+        ratio = FindSafeInsertionRatio(
+            map, vehicle, solution[interval], solution[interval + 1], ratio);
+        inserted = InterpolatePoint(solution[interval],
+                                    solution[interval + 1], ratio);
+      }
+      refined->push_back(inserted);
+      refined_forced_exact->push_back(config.use_hybrid_geometry);
+    }
+    refined->push_back(solution[interval + 1]);
+    refined_forced_exact->push_back(
+        interval + 1 < forced_exact.size() && forced_exact[interval + 1]);
+  }
+  return selected_count;
+}
+
 std::vector<RectangleHalfspace> BuildRectangleHalfspaces(
     const OccupancyGrid& map, const Pose2d& pose,
     const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
@@ -160,13 +388,13 @@ HybridCorridorResult BuildHybridCorridors(
     const OccupancyGrid& map, const VehicleParameters& vehicle,
     const TrajectoryOptimizerConfig& config, const Trajectory& reference,
     const std::vector<bool>* forced_exact = nullptr) {
-  if (reference.size() != static_cast<std::size_t>(config.finite_elements + 1)) {
-    throw std::invalid_argument("reference must contain N_FE + 1 knots");
-  }
+  if (reference.size() < 3)
+    throw std::invalid_argument("reference must contain at least three knots");
+  const int finite_elements = static_cast<int>(reference.size()) - 1;
   HybridCorridorResult result;
-  result.corridors.reserve(static_cast<std::size_t>(config.finite_elements));
+  result.corridors.reserve(static_cast<std::size_t>(finite_elements));
   const double disc_radius = vehicle.disc_radius();
-  for (int k = 1; k <= config.finite_elements; ++k) {
+  for (int k = 1; k <= finite_elements; ++k) {
     const auto& q = reference[static_cast<std::size_t>(k)];
     const Pose2d pose = q.pose();
     const double c = std::cos(q.theta), s = std::sin(q.theta);
@@ -187,7 +415,7 @@ HybridCorridorResult BuildHybridCorridors(
     const bool exact = config.use_hybrid_geometry &&
         (forced || disc_collision ||
          rectangle_clearance < config.exact_geometry_clearance ||
-         k == config.finite_elements);
+         k == finite_elements);
 
     CorridorPair pair;
     pair.exact_geometry = exact;
@@ -223,14 +451,17 @@ class PaperBoxNlp final : public Ipopt::TNLP {
               const std::vector<CorridorPair>& corridors,
               const std::vector<RectangleHalfspace>& halfspaces,
               const Trajectory& guess, double guess_time,
+              std::vector<double> interval_fractions,
               double map_xmin, double map_xmax,
               double map_ymin, double map_ymax)
       : vehicle_(vehicle), config_(config), start_(start), goal_(goal),
         corridors_(corridors), halfspaces_(halfspaces), guess_(guess),
-        guess_time_(guess_time),
+        guess_time_(guess_time), interval_fractions_(std::move(interval_fractions)),
         map_xmin_(map_xmin), map_xmax_(map_xmax),
         map_ymin_(map_ymin), map_ymax_(map_ymax) {
     knots_ = static_cast<int>(guess_.size());
+    if (interval_fractions_.size() + 1 != guess_.size())
+      throw std::invalid_argument("time mesh must contain one fraction per interval");
     n_ = 1 + knots_ * kVariablesPerKnot;
     solution_.resize(static_cast<std::size_t>(n_));
     tape_tag_ = next_tag_.fetch_add(1);
@@ -416,14 +647,17 @@ class PaperBoxNlp final : public Ipopt::TNLP {
 
   Trajectory trajectory() const {
     Trajectory out(static_cast<std::size_t>(knots_));
-    const double dt = finalTime() / (knots_ - 1);
+    double time = 0.0;
     for (int k = 0; k < knots_; ++k) {
       auto& q = out[static_cast<std::size_t>(k)];
       q.x = solution_[Index(k, kX)]; q.y = solution_[Index(k, kY)];
       q.theta = solution_[Index(k, kTheta)]; q.v = solution_[Index(k, kV)];
       q.phi = solution_[Index(k, kPhi)]; q.a = solution_[Index(k, kA)];
-      q.omega = solution_[Index(k, kOmega)]; q.t = k * dt;
+      q.omega = solution_[Index(k, kOmega)]; q.t = time;
+      if (k + 1 < knots_)
+        time += finalTime() * interval_fractions_[static_cast<std::size_t>(k)];
     }
+    out.back().t = finalTime();
     return out;
   }
 
@@ -454,10 +688,10 @@ class PaperBoxNlp final : public Ipopt::TNLP {
 
   template <class T>
   T infeasibilityFunction(const T* x) const {
-    const T dt = x[0] / static_cast<double>(knots_ - 1);
     T dynamic_error = 0.0;
     T geometry_error = 0.0;
     for (int k = 0; k < knots_ - 1; ++k) {
+      const T dt = x[0] * interval_fractions_[static_cast<std::size_t>(k)];
       const T v = x[Index(k, kV)], theta = x[Index(k, kTheta)];
       const T dx = (x[Index(k + 1, kX)] - x[Index(k, kX)]) / dt - v * cos(theta);
       const T dy = (x[Index(k + 1, kY)] - x[Index(k, kY)]) / dt - v * sin(theta);
@@ -474,7 +708,11 @@ class PaperBoxNlp final : public Ipopt::TNLP {
       const T eyf = x[Index(k, kYf)] - x[Index(k, kY)] - vehicle_.front_disc_offset() * s;
       const T exr = x[Index(k, kXr)] - x[Index(k, kX)] - vehicle_.rear_disc_offset() * c;
       const T eyr = x[Index(k, kYr)] - x[Index(k, kY)] - vehicle_.rear_disc_offset() * s;
-      const T quadrature_weight = (k == 0 || k == knots_ - 1) ? dt * 0.5 : dt;
+      T quadrature_weight = 0.0;
+      if (k > 0)
+        quadrature_weight += x[0] * interval_fractions_[static_cast<std::size_t>(k - 1)] * 0.5;
+      if (k + 1 < knots_)
+        quadrature_weight += x[0] * interval_fractions_[static_cast<std::size_t>(k)] * 0.5;
       geometry_error += quadrature_weight * (exf * exf + eyf * eyf + exr * exr + eyr * eyr);
     }
     const T sin_error = sin(x[Index(knots_ - 1, kTheta)]) - std::sin(goal_.theta);
@@ -484,9 +722,9 @@ class PaperBoxNlp final : public Ipopt::TNLP {
 
   template <class T>
   T objectiveFunction(const T* x) const {
-    const T dt = x[0] / static_cast<double>(knots_ - 1);
     T comfort = 0.0;
     for (int k = 0; k < knots_ - 1; ++k) {
+      const T dt = x[0] * interval_fractions_[static_cast<std::size_t>(k)];
       const T a = x[Index(k, kA)], v = x[Index(k, kV)], omega = x[Index(k, kOmega)];
       comfort += dt * (a * a + v * v * omega * omega);  // Eq. (10).
     }
@@ -501,6 +739,7 @@ class PaperBoxNlp final : public Ipopt::TNLP {
   const std::vector<RectangleHalfspace>& halfspaces_;
   const Trajectory& guess_;
   double guess_time_;
+  std::vector<double> interval_fractions_;
   double map_xmin_, map_xmax_, map_ymin_, map_ymax_;
   int knots_ = 0, n_ = 0, tape_tag_ = 0, status_ = -1;
   bool tape_created_ = false;
@@ -523,7 +762,16 @@ TrajectoryOptimizer::TrajectoryOptimizer(const OccupancyGrid& map,
       config_.exact_constraint_range <= 0.0 ||
       config_.exact_constraint_margin < 0.0 ||
       config_.exact_position_trust_region <= 0.0 ||
-      config_.exact_heading_trust_region <= 0.0) {
+      config_.exact_heading_trust_region <= 0.0 ||
+      config_.adaptive_clearance_threshold <= 0.0 ||
+      config_.swept_translation_step <= 0.0 ||
+      config_.swept_heading_step <= 0.0 ||
+      config_.dynamic_defect_tolerance <= 0.0 ||
+      config_.dynamic_refinement_activation <= 0.0 ||
+      config_.curvature_tolerance < 0.0 ||
+      config_.max_mesh_refinements < 0 ||
+      config_.max_refinement_knots_per_iteration < 1 ||
+      config_.max_finite_elements < config_.finite_elements) {
     throw std::invalid_argument("invalid trajectory optimizer configuration");
   }
 }
@@ -531,6 +779,12 @@ TrajectoryOptimizer::TrajectoryOptimizer(const OccupancyGrid& map,
 std::vector<CorridorPair> TrajectoryOptimizer::buildCorridors(
     const Trajectory& reference) const {
   return BuildHybridCorridors(map_, vehicle_, config_, reference).corridors;
+}
+
+SweptValidationReport TrajectoryOptimizer::validateSweptTrajectory(
+    const Trajectory& trajectory) const {
+  return ValidateSweptTrajectory(
+      map_, vehicle_, config_, trajectory, false).report;
 }
 
 Trajectory TrajectoryOptimizer::formInitialGuess(const PlanResult& path,
@@ -576,28 +830,75 @@ Trajectory TrajectoryOptimizer::formInitialGuess(const PlanResult& path,
 
   const int n = config_.finite_elements;
   Trajectory guess(static_cast<std::size_t>(n + 1));
+  std::vector<double> mesh_coordinate(count, 0.0);
+  if (config_.use_adaptive_mesh) {
+    for (std::size_t i = 0; i + 1 < count; ++i) {
+      const double ds = std::max(1.0e-4, station[i + 1] - station[i]);
+      const double source_dt = std::max(1.0e-4, time[i + 1] - time[i]);
+      const double dtheta = std::abs(heading[i + 1] - heading[i]);
+      const double curvature = dtheta / ds;
+      const double clearance = RectangleClearance(
+          map_, path.path[i], vehicle_, config_.adaptive_clearance_threshold);
+      const double clearance_event = std::isfinite(clearance)
+          ? std::clamp((config_.adaptive_clearance_threshold - clearance) /
+                           std::max(config_.adaptive_clearance_threshold, 1.0e-6),
+                       0.0, 1.0)
+          : 0.0;
+      const bool cusp = i + 1 < direction.size() &&
+                        direction[i] != direction[i + 1];
+      // Arc length supplies the base density.  Curvature, low clearance and
+      // direction switches add event mass, concentrating the same initial
+      // knot budget around the portions that are difficult for the NLP.
+      const double importance = source_dt *
+          (1.0 + std::min(curvature / 0.25, 2.0) +
+           2.0 * clearance_event) +
+          (cusp ? 0.5 * *final_time / n : 0.0);
+      mesh_coordinate[i + 1] = mesh_coordinate[i] + importance;
+    }
+  } else {
+    mesh_coordinate = time;
+  }
+  if (mesh_coordinate.back() <= 1.0e-9) mesh_coordinate = time;
+
   std::size_t source = 0;
   for (int k = 0; k <= n; ++k) {
-    const double target_time = *final_time * static_cast<double>(k) / n;
-    while (source + 1 < count && time[source + 1] < target_time) ++source;
+    const double target_coordinate =
+        mesh_coordinate.back() * static_cast<double>(k) / n;
+    while (source + 1 < count &&
+           mesh_coordinate[source + 1] < target_coordinate) ++source;
     const std::size_t next = std::min(source + 1, count - 1);
-    const double duration = time[next] - time[source];
-    const double ratio = duration > 1e-9 ? (target_time - time[source]) / duration : 0.0;
+    const double coordinate_span =
+        mesh_coordinate[next] - mesh_coordinate[source];
+    const double ratio = coordinate_span > 1e-9
+        ? (target_coordinate - mesh_coordinate[source]) / coordinate_span
+        : 0.0;
     auto& q = guess[static_cast<std::size_t>(k)];
     q.x = Lerp(path.path[source].x, path.path[next].x, ratio);
     q.y = Lerp(path.path[source].y, path.path[next].y, ratio);
     q.theta = Lerp(heading[source], heading[next], ratio);
     q.v = Lerp(speed[source], speed[next], ratio);
-    q.t = target_time;
+    q.t = Lerp(time[source], time[next], ratio);
+    if (map_.vehicleRectangleCollision(q.pose(), vehicle_)) {
+      // Linear interpolation of two collision-free Hybrid A* samples can cut
+      // a rotating corner.  Keep the event allocation but snap this initial
+      // knot to the nearer verified coarse-path sample.
+      const bool use_next = ratio >= 0.5;
+      const std::size_t safe = use_next ? next : source;
+      q.x = path.path[safe].x;
+      q.y = path.path[safe].y;
+      q.theta = heading[safe];
+      q.v = speed[safe];
+      q.t = time[safe];
+    }
   }
   guess.front() = start; guess.front().t = 0.0;
   guess.back() = goal; guess.back().theta = ContinuousHeading(guess[guess.size() - 2].theta, goal.theta);
   guess.back().t = *final_time;
-  const double dt = *final_time / n;
   for (int k = 0; k < n; ++k) {
     auto& q = guess[static_cast<std::size_t>(k)];
     const auto& next = guess[static_cast<std::size_t>(k + 1)];
-    if (std::abs(q.v) > 1e-4) {
+    const double dt = std::max(1.0e-6, next.t - q.t);
+    if (std::abs(q.v) > 1e-4 && dt > 1.0e-6) {
       q.phi = std::clamp(std::atan((next.theta - q.theta) * vehicle_.wheelbase / (q.v * dt)),
                          -vehicle_.max_steering, vehicle_.max_steering);
     }
@@ -605,6 +906,7 @@ Trajectory TrajectoryOptimizer::formInitialGuess(const PlanResult& path,
   for (int k = 0; k < n; ++k) {
     auto& q = guess[static_cast<std::size_t>(k)];
     const auto& next = guess[static_cast<std::size_t>(k + 1)];
+    const double dt = std::max(1.0e-6, next.t - q.t);
     q.a = std::clamp((next.v - q.v) / dt,
                      -vehicle_.max_acceleration, vehicle_.max_acceleration);
     q.omega = std::clamp((next.phi - q.phi) / dt,
@@ -627,10 +929,17 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
   } catch (const std::exception& e) {
     result.message = e.what(); return result;
   }
+  result.initial_knots = guess.size();
+  result.final_knots = guess.size();
 
-  std::vector<bool> forced_exact(
-      static_cast<std::size_t>(config_.finite_elements + 1), false);
-  for (int iteration = 1; iteration <= config_.max_outer_iterations; ++iteration) {
+  std::vector<bool> forced_exact(guess.size(), false);
+  // A mesh-refinement solve is additional work introduced by improvement 3;
+  // it must not consume one of Algorithm 3's original penalty iterations.
+  // The dynamic upper bound grants exactly one replacement solve per actual
+  // refinement, capped by max_mesh_refinements.
+  for (int iteration = 1;
+       iteration <= config_.max_outer_iterations + result.mesh_refinements;
+       ++iteration) {
     HybridCorridorResult geometry;
     try {
       geometry = BuildHybridCorridors(
@@ -641,6 +950,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     Ipopt::SmartPtr<PaperBoxNlp> problem = new PaperBoxNlp(
         vehicle_, config_, start, goal, geometry.corridors,
         geometry.halfspaces, guess, guess_time,
+        MeshFractions(guess, guess_time),
         map_.origin_x(), map_.max_x(), map_.origin_y(), map_.max_y());
     Ipopt::SmartPtr<Ipopt::IpoptApplication> app = IpoptApplicationFactory();
     app->Options()->SetIntegerValue("print_level", config_.ipopt_print_level);
@@ -672,6 +982,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     result.outer_iterations = iteration;
     result.exact_geometry_knots = geometry.exact_knots;
     result.exact_geometry_constraints = geometry.halfspaces.size();
+    result.final_knots = result.trajectory.size();
     result.success = true;
     bool rectangle_collision = false;
     for (std::size_t k = 1; k < result.trajectory.size(); ++k) {
@@ -680,18 +991,65 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
       forced_exact[k] = true;
       rectangle_collision = true;
     }
-    if (rectangle_collision && iteration < config_.max_outer_iterations) {
+
+    auto swept = ValidateSweptTrajectory(
+        map_, vehicle_, config_, result.trajectory, config_.use_adaptive_mesh);
+    if (result.infeasibility > config_.dynamic_refinement_activation) {
+      swept.violations.erase(
+          std::remove_if(swept.violations.begin(), swept.violations.end(),
+                         [](const MeshViolation& violation) {
+                           return violation.kind ==
+                                  MeshViolationKind::kDynamicDefect;
+                         }),
+          swept.violations.end());
+    }
+    result.continuous_collision_free = swept.report.collision_free;
+    result.swept_curvature_feasible = swept.report.curvature_feasible;
+    result.swept_checked_samples = swept.report.checked_samples;
+    result.swept_collision_intervals = swept.report.collision_intervals;
+    result.minimum_swept_clearance = swept.report.minimum_clearance;
+    result.maximum_swept_curvature = swept.report.maximum_curvature;
+    result.maximum_dynamic_defect = swept.report.maximum_dynamic_defect;
+
+    if (rectangle_collision &&
+        iteration < config_.max_outer_iterations + result.mesh_refinements) {
       // The NLP moved a previously ordinary node outside its conservative
       // corridor model.  Keep the last safe reference and promote the failed
       // node to exact geometry on the next outer iteration.
       continue;
     }
-    if (!rectangle_collision &&
+
+    const bool mesh_acceptable = !config_.use_adaptive_mesh ||
+        (result.continuous_collision_free && result.swept_curvature_feasible);
+    if (!rectangle_collision && mesh_acceptable &&
         result.infeasibility < config_.infeasibility_tolerance) {
       result.converged = true;
-      result.message = "Algorithm 3 converged";
+      result.message = config_.use_adaptive_mesh
+          ? "Algorithm 3 converged with continuous swept validation"
+          : "Algorithm 3 converged";
       return result;
     }
+
+    if (config_.use_adaptive_mesh && !rectangle_collision &&
+        !swept.violations.empty() &&
+        result.mesh_refinements < config_.max_mesh_refinements &&
+        static_cast<int>(result.trajectory.size()) - 1 <
+            config_.max_finite_elements) {
+      Trajectory refined;
+      std::vector<bool> refined_forced_exact;
+      const std::size_t inserted = RefineMesh(
+          map_, vehicle_, config_, result.trajectory, guess,
+          swept.violations, forced_exact, &refined, &refined_forced_exact);
+      if (inserted > 0) {
+        guess = std::move(refined);
+        forced_exact = std::move(refined_forced_exact);
+        guess_time = result.final_time;
+        ++result.mesh_refinements;
+        result.final_knots = guess.size();
+        continue;
+      }
+    }
+
     guess = result.trajectory;
     guess_time = result.final_time;
   }
@@ -700,9 +1058,17 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
       [&](const TrajectoryPoint& q) {
         return map_.vehicleRectangleCollision(q.pose(), vehicle_);
       });
-  result.message = final_collision
-      ? "Algorithm 3 reached iter_max with exact-rectangle collision"
-      : "Algorithm 3 reached iter_max before epsilon_tol";
+  if (final_collision) {
+    result.message = "Algorithm 3 reached iter_max with exact-rectangle collision";
+  } else if (!result.continuous_collision_free) {
+    result.message =
+        "Algorithm 3 reached refinement limit with swept-rectangle collision";
+  } else if (!result.swept_curvature_feasible) {
+    result.message =
+        "Algorithm 3 reached refinement limit with swept curvature violation";
+  } else {
+    result.message = "Algorithm 3 reached iter_max before epsilon_tol";
+  }
   return result;
 }
 

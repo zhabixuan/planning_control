@@ -79,6 +79,41 @@ int main() {
   Require(hybrid_corridors.front().exact_geometry,
           "two-disc false positive did not trigger exact geometry");
 
+  // Improvement 3 regression: both endpoint rectangles are collision-free,
+  // but the rotating rectangle sweeps across the obstacle between them.
+  OccupancyGrid swept_map(300, 300, 0.05);
+  const Pose2d rotation_center{7.0, 7.0, 0.0};
+  Require(swept_map.worldToGrid(
+              rotation_center.x + vehicle.wheelbase +
+                  vehicle.front_overhang - 0.10,
+              rotation_center.y, &obstacle_x, &obstacle_y),
+          "failed to place swept-collision regression obstacle");
+  swept_map.setOccupied(obstacle_x, obstacle_y);
+  Trajectory swept_trajectory(2);
+  swept_trajectory[0].x = rotation_center.x;
+  swept_trajectory[0].y = rotation_center.y;
+  swept_trajectory[0].theta = -0.5;
+  swept_trajectory[0].t = 0.0;
+  swept_trajectory[1] = swept_trajectory[0];
+  swept_trajectory[1].theta = 0.5;
+  swept_trajectory[1].t = 1.0;
+  Require(!swept_map.vehicleRectangleCollision(
+              swept_trajectory.front().pose(), vehicle) &&
+              !swept_map.vehicleRectangleCollision(
+                  swept_trajectory.back().pose(), vehicle),
+          "swept-collision regression endpoints must be collision-free");
+  TrajectoryOptimizerConfig swept_config;
+  swept_config.finite_elements = 2;
+  swept_config.max_finite_elements = 8;
+  TrajectoryOptimizer swept_optimizer(swept_map, vehicle, swept_config);
+  const auto swept_report =
+      swept_optimizer.validateSweptTrajectory(swept_trajectory);
+  Require(!swept_report.collision_free &&
+              swept_report.collision_intervals == 1,
+          "continuous swept validator missed an inter-knot collision");
+  Require(swept_report.checked_samples > 2,
+          "continuous swept validator did not adaptively sample rotation");
+
   PlanResult straight;
   straight.success = true;
   for (int i = 0; i <= 18; ++i) {
@@ -89,7 +124,7 @@ int main() {
   initial.x = 3.0; initial.y = 3.0;
   terminal.x = 12.0; terminal.y = 3.0;
   optimizer_config.finite_elements = 10;
-  optimizer_config.max_outer_iterations = 2;
+  optimizer_config.max_outer_iterations = 4;
   optimizer_config.max_inner_iterations = 100;
   optimizer_config.penalty_weight = 1e7;
   optimizer_config.infeasibility_tolerance = 1e-5;
@@ -101,6 +136,8 @@ int main() {
               optimized.infeasibility < optimizer_config.infeasibility_tolerance,
           "reported infeasibility violates the configured tolerance");
   Require(optimized.trajectory.size() == 11, "optimizer returned wrong knot count");
+  Require(optimized.continuous_collision_free,
+          "straight trajectory failed continuous swept validation");
   Require(std::abs(optimized.trajectory.front().x - initial.x) < 1e-9,
           "initial boundary condition was not enforced");
   Require(std::abs(optimized.trajectory.back().x - terminal.x) < 1e-9,
