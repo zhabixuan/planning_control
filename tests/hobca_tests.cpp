@@ -24,7 +24,7 @@ void CheckTrajectory(const hobca::OptimizationResult& result, const TrajectoryPo
                      const TrajectoryPoint& goal, const hobca::TrajectoryOptimizerConfig& config) {
   Require(result.success, result.message + " (IPOPT " + std::to_string(result.solver_status) + ")");
   const auto& path = result.trajectory;
-  const auto vehicle = hobca::PaperVehicle();
+  const auto vehicle = hobca::PaperVehicle(config.paper);
   const double h = result.step;
   constexpr double tolerance = 2e-6;
   Require(path.size() >= 4 && result.max_constraint_violation <= tolerance,
@@ -35,20 +35,23 @@ void CheckTrajectory(const hobca::OptimizationResult& result, const TrajectoryPo
   Require(h >= config.nominal_step * (1.0 - config.time_variation) - tolerance &&
               h <= config.nominal_step * (1.0 + config.time_variation) + tolerance,
           "OBCA violated the common sampling-time bounds");
-  double objective = config.time_weight * h + config.penetration_weight * result.total_penetration_slack;
+  const bool journal = config.paper == hobca::ParkingPaper::Tcst2021;
+  const double time_cost = config.time_weight * h * (journal ? path.size() - 1 : 1);
+  double objective = time_cost + config.penetration_weight * result.total_penetration_slack;
   Eigen::Vector2d previous(start.phi, start.a);
   for (std::size_t k = 0; k + 1 < path.size(); ++k) {
     const auto& current = path[k];
     const auto& next = path[k + 1];
     const double curvature = std::tan(current.phi) / vehicle.wheelbase;
-    const double midpoint_heading = current.theta + h * current.v * curvature / 2.0;
-    const double distance = h * (current.v + h * current.a / 2.0);
+    const double heading = journal ? current.theta : current.theta + h * current.v * curvature / 2.0;
+    const double speed = journal ? current.v : current.v + h * current.a / 2.0;
+    const double distance = h * speed;
     Require(std::abs(next.t - current.t - h) < tolerance &&
-                std::abs(next.x - current.x - distance * std::cos(midpoint_heading)) < tolerance &&
-                std::abs(next.y - current.y - distance * std::sin(midpoint_heading)) < tolerance &&
+                std::abs(next.x - current.x - distance * std::cos(heading)) < tolerance &&
+                std::abs(next.y - current.y - distance * std::sin(heading)) < tolerance &&
                 std::abs(next.theta - current.theta - distance * curvature) < tolerance &&
                 std::abs(next.v - current.v - h * current.a) < tolerance,
-            "OBCA violated midpoint RK2 or the common sampling time");
+            "OBCA violated the selected paper's dynamics or the common sampling time");
     const Eigen::Vector2d control(current.phi, current.a);
     const Eigen::Vector2d rate = (control - previous) / h;
     Require(current.v >= -config.reverse_speed_limit - tolerance &&
@@ -138,47 +141,77 @@ void TestOtherObcaFormulations() {
   Require(!hard.success && hard.trajectory.empty(),
           "Signed-distance OBCA accepted colliding fixed endpoints");
 
-  config.collision_formulation = hobca::CollisionFormulation::MinimumPenetration;
-  const auto soft = hobca::TrajectoryOptimizer(vehicle, config).optimize(curb, stationary.coarse, parked, parked);
+  const hobca::Scene close_curb({-10, 10, -10, 10}, {hobca::ConvexObstacle({{{0, 1}, -1.01}})});
+  const auto close = hobca::ParkingPlanner().plan(close_curb, parked, parked);
+  CheckTrajectory(close.optimized, parked, parked, {});
+  Require(std::abs(close.optimized.minimum_signed_distance - 0.01) < 2e-6,
+          "The CDC preset must allow strictly positive clearance below the example's 0.05 m margin");
+
+  config = hobca::TrajectoryOptimizerConfig::Tcst2021(hobca::ParkingManeuver::Reverse,
+                                                    hobca::CollisionFormulation::MinimumPenetration);
+  config.time_variation = 0.0;
+  const auto journal_vehicle = hobca::PaperVehicle(config.paper);
+  Require(vehicle.max_acceleration == 0.4 && journal_vehicle.max_acceleration == 1.0,
+          "Vehicle acceleration limits must match the respective papers");
+  const auto soft = hobca::TrajectoryOptimizer(journal_vehicle, config)
+                        .optimize(curb, stationary.coarse, parked, parked);
   CheckTrajectory(soft, parked, parked, config);
+  const double expected_slack = (0.25 + 10.0 * config.tolerance) * (soft.trajectory.size() - 1);
   Require(!soft.collision_free_at_knots && std::abs(soft.minimum_signed_distance + 0.25) < 2e-6 &&
-              std::abs(soft.total_penetration_slack - 0.25 * soft.trajectory.size()) < 2e-6,
+              std::abs(soft.total_penetration_slack - expected_slack) < 2e-6,
           "OBCA (18) did not report penetration through nonnegative slacks");
 }
 
-void TestPaperParking(bool parallel, bool full_grid) {
+bool TestPaperParking(hobca::ParkingManeuver maneuver, bool full_grid,
+                      const hobca::TrajectoryOptimizerConfig& config) {
+  const bool parallel = maneuver == hobca::ParkingManeuver::Parallel;
+  const bool journal = config.paper == hobca::ParkingPaper::Tcst2021;
   const double half_slot = parallel ? 3.0 : 1.3;
-  const auto vehicle = hobca::PaperVehicle();
+  const auto vehicle = hobca::PaperVehicle(config.paper);
+  // Use the obstacle faces and endpoint coordinates from the authors' parking examples.
   std::vector<hobca::ConvexObstacle> obstacles;
   obstacles.push_back(hobca::ConvexObstacle({{{1, 0}, -half_slot}, {{0, 1}, 5}}));
   obstacles.push_back(hobca::ConvexObstacle({{{-1, 0}, -half_slot}, {{0, 1}, 5}}));
   obstacles.push_back(hobca::ConvexObstacle({{{0, -1}, -11}}));
   if (parallel) obstacles.push_back(hobca::ConvexObstacle({{{0, 1}, 2.5}}));
-  const hobca::Scene scene({-15, 15, -1, 10}, std::move(obstacles));
-  hobca::TrajectoryOptimizerConfig config;
-  config.nominal_step = parallel ? 0.9 : 0.6;
-  const hobca::ParkingPlanner planner(vehicle, {}, config);
+  const hobca::Scene scene({-15, 15, 1, 10}, std::move(obstacles),
+                           planning_control::AxisAlignedBox{-15, 15, 0, 11});
+  const auto planner = hobca::ParkingPlanner::ForPaper(config);
   const TrajectoryPoint goal = parallel ? TrajectoryPoint{-1.35, 4, 0}
                                         : TrajectoryPoint{0, 1.3, kPi / 2.0};
+  const char* mode = !journal ? "CDC 2018" :
+      config.collision_formulation == hobca::CollisionFormulation::Distance ?
+          "TCST 2021 distance" : "TCST 2021 minimum penetration";
+  const int x_limit = journal ? 10 : 9;
+  const int y_count = journal ? 4 : 3;
+  int attempted = 0;
   int solved = 0;
-  for (double y : {6.5, 8.0, 9.5}) {
-    for (int x = -9; x <= 9; ++x) {
+  for (int row = 0; row < y_count; ++row) {
+    const double y = 6.5 + 3.0 * row / (y_count - 1);
+    for (int x = -x_limit; x <= x_limit; ++x) {
       if (!full_grid && (x != -6 || y != 9.5)) continue;
+      ++attempted;
       const TrajectoryPoint start{static_cast<double>(x), y, 0};
-      const auto plan = planner.plan(scene, start, goal);
-      const auto which = " at start (" + std::to_string(x) + ", " + std::to_string(y) + ")";
-      Require(plan.coarse.success, plan.coarse.message + which);
-      Require(plan.optimized.success, plan.optimized.message + which);
-      CheckTrajectory(plan.optimized, start, goal, config);
-      Require(plan.optimized.collision_free_at_knots &&
-                  plan.optimized.minimum_signed_distance >= config.minimum_clearance - 2e-6,
-              "OBCA violated minimum separation" + which);
-      for (const auto& p : plan.optimized.trajectory)
-        Require(!scene.overlapsVehicle(p.pose(), vehicle), "Optimized knot in collision" + which);
-      ++solved;
+      try {
+        const auto plan = planner.plan(scene, start, goal);
+        Require(plan.coarse.success, plan.coarse.message);
+        CheckTrajectory(plan.optimized, start, goal, config);
+        Require(plan.optimized.collision_free_at_knots &&
+                    plan.optimized.minimum_signed_distance > 0.0 &&
+                    plan.optimized.total_penetration_slack <= 2e-6,
+                "OBCA violated strict separation or used penetration slack");
+        for (const auto& p : plan.optimized.trajectory)
+          Require(!scene.overlapsVehicle(p.pose(), vehicle), "Optimized knot in collision");
+        ++solved;
+      } catch (const std::exception& error) {
+        std::cerr << mode << ' ' << (parallel ? "parallel" : "reverse") << " at (" << x << ", "
+                  << y << "): " << error.what() << '\n';
+      }
     }
   }
-  std::cout << (parallel ? "Parallel" : "Reverse") << " parking scenarios passed: " << solved << '\n';
+  std::cout << mode << ' ' << (parallel ? "parallel" : "reverse") << " parking scenarios passed: "
+            << solved << '/' << attempted << '\n';
+  return solved == attempted;
 }
 
 }  // namespace
@@ -189,8 +222,17 @@ int main(int argc, char** argv) {
     TestAnalyticExpansion();
     TestSignedDistance();
     TestOtherObcaFormulations();
-    TestPaperParking(false, full_grid);
-    TestPaperParking(true, full_grid);
+    using Config = hobca::TrajectoryOptimizerConfig;
+    using Formulation = hobca::CollisionFormulation;
+    using Maneuver = hobca::ParkingManeuver;
+    bool passed = true;
+    for (const auto maneuver : {Maneuver::Reverse, Maneuver::Parallel}) {
+      passed &= TestPaperParking(maneuver, full_grid, Config::Cdc2018(maneuver));
+      passed &= TestPaperParking(maneuver, full_grid, Config::Tcst2021(maneuver));
+      passed &= TestPaperParking(maneuver, full_grid,
+                                 Config::Tcst2021(maneuver, Formulation::MinimumPenetration));
+    }
+    if (!passed) return 1;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

@@ -18,14 +18,19 @@ struct TrajectoryOptimizerConfig {
   std::size_t downsample_stride = 3;
   double warm_start_acceleration = 0.3;
   double reverse_speed_limit = 1.0;
-  double minimum_clearance = 0.05;
-  double time_weight = 1.0;    // kappa in the parking paper (7).
+  double minimum_clearance = 0.0;  // Zero denotes the papers' strict separation.
+  double time_weight = 1.0;        // kappa in CDC (7) or q in TCST (20).
   Eigen::Matrix2d input_weights = Eigen::Vector2d(0.01, 0.1).asDiagonal();
   Eigen::Matrix2d input_rate_weights = Eigen::Vector2d(0.1, 0.1).asDiagonal();
   double penetration_weight = 100.0;
   CollisionFormulation collision_formulation = CollisionFormulation::SignedDistance;
   int max_iterations = 350;
   double tolerance = 1e-6;
+  ParkingPaper paper = ParkingPaper::Cdc2018;
+
+  static TrajectoryOptimizerConfig Cdc2018(ParkingManeuver maneuver);
+  static TrajectoryOptimizerConfig Tcst2021(
+      ParkingManeuver maneuver, CollisionFormulation formulation = CollisionFormulation::Distance);
 };
 
 struct DualCertificate {

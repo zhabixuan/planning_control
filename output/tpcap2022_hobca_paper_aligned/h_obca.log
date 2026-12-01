@@ -1,0 +1,20 @@
+Case1 PASS | search 8.79677 ms | optimization 45.8318 ms | OBCA converged with clearance at all trajectory knots
+Case2 PASS | search 17.3558 ms | optimization 86.2124 ms | OBCA converged with clearance at all trajectory knots
+Case3 PASS | search 35.5249 ms | optimization 130.751 ms | OBCA converged with clearance at all trajectory knots
+Case4 PASS | search 5.06525 ms | optimization 326.206 ms | OBCA converged with clearance at all trajectory knots
+Case5 PASS | search 8.93047 ms | optimization 1444.74 ms | OBCA converged with clearance at all trajectory knots
+Case6 PASS | search 25.3068 ms | optimization 482.216 ms | OBCA converged with clearance at all trajectory knots
+Case7 FAIL | search 5670.28 ms | optimization 0 ms | Hybrid A* reached its expansion limit
+Case8 PASS | search 7.98186 ms | optimization 50.0626 ms | OBCA converged with clearance at all trajectory knots
+Case9 PASS | search 71.4351 ms | optimization 411.804 ms | OBCA converged with clearance at all trajectory knots
+Case10 PASS | search 5.65151 ms | optimization 2311.69 ms | OBCA converged with clearance at all trajectory knots
+Case11 PASS | search 7.6967 ms | optimization 137.353 ms | OBCA converged with clearance at all trajectory knots
+Case12 PASS | search 4.35128 ms | optimization 787.422 ms | OBCA converged with clearance at all trajectory knots
+Case13 PASS | search 9.70729 ms | optimization 71.8206 ms | OBCA converged with clearance at all trajectory knots
+Case14 PASS | search 17.6759 ms | optimization 156.806 ms | OBCA converged with clearance at all trajectory knots
+Case15 PASS | search 110.551 ms | optimization 278.519 ms | OBCA converged with clearance at all trajectory knots
+Case16 PASS | search 70.9131 ms | optimization 890.034 ms | OBCA converged with clearance at all trajectory knots
+Case17 PASS | search 5.0199 ms | optimization 163.218 ms | OBCA converged with clearance at all trajectory knots
+Case18 PASS | search 4.26261 ms | optimization 540.033 ms | OBCA converged with clearance at all trajectory knots
+Case19 PASS | search 8777.03 ms | optimization 38244.4 ms | OBCA converged with clearance at all trajectory knots
+Case20 PASS | search 31.566 ms | optimization 12460.9 ms | OBCA converged with clearance at all trajectory knots

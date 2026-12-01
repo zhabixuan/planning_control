@@ -21,15 +21,33 @@ bool IsPositiveSemidefinite(const Eigen::Matrix2d& weights) {
 
 }  // namespace
 
+TrajectoryOptimizerConfig TrajectoryOptimizerConfig::Cdc2018(ParkingManeuver maneuver) {
+  TrajectoryOptimizerConfig config;
+  config.nominal_step = maneuver == ParkingManeuver::Reverse ? 0.6 : 0.9;
+  return config;
+}
+
+TrajectoryOptimizerConfig TrajectoryOptimizerConfig::Tcst2021(ParkingManeuver maneuver,
+                                                              CollisionFormulation formulation) {
+  if (formulation != CollisionFormulation::Distance &&
+      formulation != CollisionFormulation::MinimumPenetration)
+    throw std::invalid_argument("TCST parking supports distance and minimum penetration");
+  auto config = Cdc2018(maneuver);
+  config.paper = ParkingPaper::Tcst2021;
+  config.collision_formulation = formulation;
+  config.input_weights(1, 1) = 0.5;
+  return config;
+}
+
 TrajectoryOptimizer::TrajectoryOptimizer(VehicleParameters vehicle, TrajectoryOptimizerConfig config)
     : vehicle_(vehicle), config_(config) {
   detail::ValidateVehicle(vehicle_);
   if (!detail::Positive(config_.nominal_step) || !detail::Nonnegative(config_.time_variation) ||
       config_.time_variation >= 1.0 || config_.downsample_stride == 0 ||
       !detail::Positive(config_.warm_start_acceleration) ||
-      !detail::Positive(config_.reverse_speed_limit) || !detail::Positive(config_.minimum_clearance) ||
-      !detail::Nonnegative(config_.time_weight) || !detail::Positive(config_.penetration_weight) ||
-      config_.max_iterations <= 0 || !detail::Positive(config_.tolerance))
+      !detail::Positive(config_.reverse_speed_limit) || !detail::Nonnegative(config_.minimum_clearance) ||
+      !detail::Nonnegative(config_.time_weight) || !detail::Nonnegative(config_.penetration_weight) ||
+      config_.max_iterations <= 0 || !detail::Positive(10.0 * config_.tolerance))
     throw std::invalid_argument("Invalid H-OBCA optimizer configuration");
   if (!IsPositiveSemidefinite(config_.input_weights) ||
       !IsPositiveSemidefinite(config_.input_rate_weights))
@@ -60,7 +78,8 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
     for (const auto& obstacle : scene.obstacles()) {
       const double start_clearance = SignedDistance(start.pose(), vehicle_, obstacle).signed_distance;
       const double goal_clearance = SignedDistance(goal.pose(), vehicle_, obstacle).signed_distance;
-      if (std::min(start_clearance, goal_clearance) < config_.minimum_clearance - config_.tolerance) {
+      const double clearance = std::min(start_clearance, goal_clearance);
+      if (clearance <= 0.0 || clearance < config_.minimum_clearance - config_.tolerance) {
         result.message = "A fixed endpoint does not meet the OBCA clearance requirement";
         return result;
       }

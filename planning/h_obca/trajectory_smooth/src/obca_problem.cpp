@@ -162,6 +162,11 @@ class Problem final : public Ipopt::TNLP {
       : warm_(warm), config_(config), intervals_(static_cast<Index>(warm.size()) - 1),
         wheelbase_(vehicle.wheelbase),
         soft_(config.collision_formulation == CollisionFormulation::MinimumPenetration),
+        midpoint_fraction_(config.paper == ParkingPaper::Cdc2018 ? 0.5 : 0.0),
+        time_cost_coefficient_(config.time_weight *
+                               (config.paper == ParkingPaper::Tcst2021 ? intervals_ : 1)),
+        separation_lower_(std::max(10.0 * config.tolerance,
+                                   soft_ ? 0.0 : config.minimum_clearance)),
         body_g_{vehicle.wheelbase + vehicle.front_overhang, vehicle.width / 2.0,
                 vehicle.rear_overhang, vehicle.width / 2.0} {
     guess_ = {config.nominal_step};
@@ -211,7 +216,9 @@ class Problem final : public Ipopt::TNLP {
       control.prepare(row + 4, 1, jacobian_, hessian_);
     }
 
-    for (Index k = 0; k <= intervals_; ++k) {
+    // CDC (7) and TCST (15), (18) apply the dual constraints at the
+    // interval starts. The separate fixed terminal state has no slack cost.
+    for (Index k = 0; k < intervals_; ++k) {
       for (const auto& obstacle : scene.obstacles()) addObstacle(k, obstacle, vehicle);
     }
   }
@@ -247,7 +254,7 @@ class Problem final : public Ipopt::TNLP {
   }
 
   bool eval_f(Index, const Number* x, bool, Number& objective) override {
-    objective = config_.time_weight * x[0];
+    objective = time_cost_coefficient_ * x[0];
     for (const auto& control : controls_) objective += effort(control.arguments<double>(x));
     for (Index slack : slack_columns_) objective += config_.penetration_weight * x[slack];
     return std::isfinite(objective);
@@ -255,7 +262,7 @@ class Problem final : public Ipopt::TNLP {
 
   bool eval_grad_f(Index n, const Number* x, bool, Number* gradient) override {
     std::fill_n(gradient, n, 0.0);
-    gradient[0] = config_.time_weight;
+    gradient[0] = time_cost_coefficient_;
     for (const auto& control : controls_) control.addGradient(effort(control.arguments<Jet>(x)), gradient);
     for (Index slack : slack_columns_) gradient[slack] = config_.penetration_weight;
     return true;
@@ -357,13 +364,15 @@ class Problem final : public Ipopt::TNLP {
     const Index row = constraints_.size();
     const double norm_lower = config_.collision_formulation == CollisionFormulation::Distance
                                   ? -kInfinity : 1.0;
+    // IPOPT accepts closed bounds. Keep the separation residual positive
+    // even after allowing the configured feasibility tolerance.
     constraints_.insert(constraints_.end(), {{norm_lower, 1.0}, {0, 0}, {0, 0},
-                                             {soft_ ? 0.0 : config_.minimum_clearance, kInfinity}});
+                                             {separation_lower_, kInfinity}});
     if (soft_) {
       const Index slack = variables_.size();
       slack_columns_.push_back(slack);
       variables_.push_back({0.0, kInfinity});
-      guess_.push_back(std::max(0.0, -dual.signed_distance));
+      guess_.push_back(std::max(0.0, separation_lower_ - dual.signed_distance));
       linear(row + 3, slack, 1.0);
     }
     linear(row + 1, mu, 1.0);
@@ -403,12 +412,11 @@ class Problem final : public Ipopt::TNLP {
       const auto& dynamics = dynamics_[k];
       const auto [heading, speed, steer, acc, step] = dynamics.arguments<Scalar>(x);
       const auto curvature = (1.0 / wheelbase_) * Tan(steer);
-      const auto mid_heading = heading + 0.5 * step * speed * curvature;
-      const auto distance = step * (speed + 0.5 * step * acc);
+      const auto integration_heading = heading + midpoint_fraction_ * step * speed * curvature;
+      const auto distance = step * (speed + midpoint_fraction_ * step * acc);
       const Index row = 5 * k;
-      // Explicit midpoint RK2, as in the parking paper (7).
-      emit(dynamics, row, 0, -1.0 * distance * Cos(mid_heading));
-      emit(dynamics, row, 1, -1.0 * distance * Sin(mid_heading));
+      emit(dynamics, row, 0, -1.0 * distance * Cos(integration_heading));
+      emit(dynamics, row, 1, -1.0 * distance * Sin(integration_heading));
       emit(dynamics, row, 2, -1.0 * distance * curvature);
       emit(dynamics, row, 3, -1.0 * step * acc);
       const auto& control = controls_[k];
@@ -431,6 +439,9 @@ class Problem final : public Ipopt::TNLP {
   Index intervals_;
   double wheelbase_;
   bool soft_;
+  double midpoint_fraction_;
+  double time_cost_coefficient_;
+  double separation_lower_;
   std::array<double, 4> body_g_;
   std::vector<double> guess_;
   std::vector<Bounds> variables_, constraints_;

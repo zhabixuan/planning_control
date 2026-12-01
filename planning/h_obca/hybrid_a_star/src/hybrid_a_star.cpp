@@ -50,6 +50,75 @@ struct Samples {
   std::vector<int> directions;
 };
 
+struct Boundary {
+  Point origin, tangent;
+  double lower = -std::numeric_limits<double>::infinity();
+  double upper = std::numeric_limits<double>::infinity();
+};
+
+bool ClipLine(double slope, double offset, double& lower, double& upper) {
+  if (std::abs(slope) <= 1e-12) return offset >= -kTolerance;
+  if (slope > 0.0) upper = std::min(upper, offset / slope);
+  else lower = std::max(lower, offset / slope);
+  return lower <= upper;
+}
+
+class SearchCollision {
+ public:
+  SearchCollision(const Scene& scene, const VehicleParameters& vehicle, bool sampled)
+      : scene_(scene), vehicle_(vehicle), sampled_(sampled) {
+    if (!sampled_) return;
+    for (const auto& obstacle : scene.obstacles()) {
+      for (const auto& face : obstacle.faces()) {
+        Boundary edge{face.offset * face.normal, Point(-face.normal.y(), face.normal.x())};
+        const auto& faces = obstacle.faces();
+        const bool valid = std::all_of(faces.begin(), faces.end(), [&](const auto& other) {
+          return ClipLine(other.normal.dot(edge.tangent), other.offset - other.normal.dot(edge.origin),
+                          edge.lower, edge.upper);
+        });
+        if (valid) boundaries_.push_back(edge);
+      }
+    }
+  }
+
+  bool blocked(const Pose2d& pose) const {
+    if (!scene_.searchBounds().contains(pose.x, pose.y)) return true;
+    if (!sampled_) return scene_.overlapsVehicle(pose, vehicle_);
+
+    constexpr double resolution = 0.1;
+    const Point forward(std::cos(pose.theta), std::sin(pose.theta));
+    const Point left(-forward.y(), forward.x());
+    const Point center(pose.x, pose.y);
+    const double front = vehicle_.wheelbase + vehicle_.front_overhang;
+    const double width = vehicle_.width / 2.0;
+    for (const auto& edge : boundaries_) {
+      const Point relative = edge.origin - center;
+      const double x = forward.dot(relative), y = left.dot(relative);
+      const double dx = forward.dot(edge.tangent), dy = left.dot(edge.tangent);
+      double low = edge.lower, high = edge.upper;
+      if (!ClipLine(dx, front - x, low, high) ||
+          !ClipLine(-dx, vehicle_.rear_overhang + x, low, high) ||
+          !ClipLine(dy, width - y, low, high) || !ClipLine(-dy, width + y, low, high))
+        continue;
+      if (low == edge.lower || high == edge.upper) return true;  // A finite edge endpoint.
+
+      // Check the evenly spaced boundary samples inside the intersection with
+      // the vehicle rectangle, including samples on unbounded obstacle faces.
+      const double origin = std::isfinite(edge.lower) ? edge.lower :
+                            std::isfinite(edge.upper) ? edge.upper : 0.0;
+      const double first = std::ceil((low - origin - kTolerance) / resolution);
+      if (origin + first * resolution <= high + kTolerance) return true;
+    }
+    return false;
+  }
+
+ private:
+  const Scene& scene_;
+  const VehicleParameters& vehicle_;
+  bool sampled_;
+  std::vector<Boundary> boundaries_;
+};
+
 double EdgeCost(const HybridAStarConfig& config, double length, double steering, int direction,
                 double previous_steering, int previous_direction) {
   return length * (direction > 0 ? 1.0 : config.reverse_cost) +
@@ -98,24 +167,24 @@ std::vector<double> DistancePolicy(const Scene& scene, const Grid& grid, const P
   return costs;
 }
 
-bool SampleArc(const Scene& scene, const VehicleParameters& vehicle, double resolution, Pose2d from,
+bool SampleArc(const SearchCollision& collision, double resolution, Pose2d from,
                double length, double curvature, Samples& out) {
   const int direction = length < 0.0 ? -1 : 1;
   const double distance = std::abs(length);
   for (double d = resolution; d < distance - kTolerance; d += resolution) {
     const Pose2d next = Advance(from, direction * d, curvature);
-    if (!scene.bounds().contains(next.x, next.y) || scene.overlapsVehicle(next, vehicle)) return false;
+    if (collision.blocked(next)) return false;
     out.poses.push_back(next);
     out.directions.push_back(direction);
   }
   const Pose2d end = Advance(from, length, curvature);
-  if (!scene.bounds().contains(end.x, end.y) || scene.overlapsVehicle(end, vehicle)) return false;
+  if (collision.blocked(end)) return false;
   out.poses.push_back(end);
   out.directions.push_back(direction);
   return true;
 }
 
-bool AnalyticExpansion(const Scene& scene, const VehicleParameters& vehicle,
+bool AnalyticExpansion(const SearchCollision& collision, const VehicleParameters& vehicle,
                        const HybridAStarConfig& config, const Node& from, const Pose2d& goal,
                        double curvature, Samples& shot, double& cost) {
   auto paths = detail::ReedsSheppPaths(from.pose, goal, curvature);
@@ -137,7 +206,7 @@ bool AnalyticExpansion(const Scene& scene, const VehicleParameters& vehicle,
     for (std::size_t i = 0; i < path.lengths.size(); ++i) {
       const double arc = path.lengths[i];
       if (std::abs(arc) <= kTolerance) continue;
-      if (!SampleArc(scene, vehicle, config.motion_resolution, pose, arc,
+      if (!SampleArc(collision, config.motion_resolution, pose, arc,
                      path.turns[i] * curvature, shot)) {
         valid = false;
         break;
@@ -176,7 +245,7 @@ HybridAStar::HybridAStar(VehicleParameters vehicle, HybridAStarConfig config)
 
 PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose2d& goal) const {
   PlanResult result;
-  const auto& bounds = scene.bounds();
+  const auto& bounds = scene.searchBounds();
   if (!detail::FinitePose(start) || !detail::FinitePose(goal) ||
       !bounds.contains(start.x, start.y) || !bounds.contains(goal.x, goal.y) ||
       scene.overlapsVehicle(start, vehicle_) || scene.overlapsVehicle(goal, vehicle_)) {
@@ -193,6 +262,7 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
   }
   const Grid grid{bounds, config_.xy_resolution, static_cast<int>(width),
                   static_cast<int>(height), static_cast<int>(headings)};
+  const SearchCollision collision(scene, vehicle_, config_.sample_obstacle_boundaries);
   // Reverse Dijkstra computes the same 2-D shortest-path heuristic for every cell.
   const auto policy = DistancePolicy(scene, grid, goal, vehicle_.width / 2.0);
   const auto heuristic = [&](const Pose2d& pose) {
@@ -200,6 +270,8 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
     return std::isfinite(distance) ? distance : std::hypot(pose.x - goal.x, pose.y - goal.y);
   };
   const double curvature = std::tan(vehicle_.max_steering) / vehicle_.wheelbase;
+  // The sample implementation advances one motion sample beyond one grid cell.
+  const double primitive_length = config_.xy_resolution + config_.motion_resolution;
   const Pose2d origin{start.x, start.y, std::remainder(start.theta, 2.0 * kPi)};
   const Pose2d target{goal.x, goal.y, std::remainder(goal.theta, 2.0 * kPi)};
   std::vector<Node> nodes{{origin, kNoParent, 0.0, 0.0, 1}};
@@ -213,14 +285,14 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
     const Node current = nodes[id];
     if (best.at(grid.cell(current.pose)) != id) continue;
     ++result.expanded_nodes;
-    if (AnalyticExpansion(scene, vehicle_, config_, current, target, curvature, shot, result.cost)) {
+    if (AnalyticExpansion(collision, vehicle_, config_, current, target, curvature, shot, result.cost)) {
       std::vector<NodeId> chain;
       for (NodeId i = id; i != kNoParent; i = nodes[i].parent) chain.push_back(i);
       Samples path{{origin}, {1}};
       for (auto i = chain.rbegin() + 1; i != chain.rend(); ++i) {
         const Node& node = nodes[*i];
-        SampleArc(scene, vehicle_, config_.motion_resolution, nodes[node.parent].pose,
-                  node.direction * config_.xy_resolution,
+        SampleArc(collision, config_.motion_resolution, nodes[node.parent].pose,
+                  node.direction * primitive_length,
                   std::tan(node.steering) / vehicle_.wheelbase, path);
       }
       path.poses.insert(path.poses.end(), shot.poses.begin(), shot.poses.end());
@@ -236,12 +308,12 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
       const int half = config_.steering_samples / 2;
       for (int i = -half; i <= half; ++i) {
         const double steering = vehicle_.max_steering * i / half;
-        const double cost = current.cost + EdgeCost(config_, config_.xy_resolution, steering,
+        const double cost = current.cost + EdgeCost(config_, primitive_length, steering,
                                                     direction, current.steering, current.direction);
         primitive.poses.clear();
         primitive.directions.clear();
-        if (!SampleArc(scene, vehicle_, config_.motion_resolution, current.pose,
-                       direction * config_.xy_resolution, std::tan(steering) / vehicle_.wheelbase,
+        if (!SampleArc(collision, config_.motion_resolution, current.pose,
+                       direction * primitive_length, std::tan(steering) / vehicle_.wheelbase,
                        primitive))
           continue;
         const Pose2d next = primitive.poses.back();

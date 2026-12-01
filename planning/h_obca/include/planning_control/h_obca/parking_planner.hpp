@@ -16,6 +16,10 @@ class ParkingPlanner {
                  TrajectoryOptimizerConfig optimization = {})
       : search_(vehicle, search), optimizer_(vehicle, optimization) {}
 
+  static ParkingPlanner ForPaper(TrajectoryOptimizerConfig config) {
+    return ParkingPlanner(PaperVehicle(config.paper), {}, config);
+  }
+
   ParkingPlan plan(const Scene& scene, const TrajectoryPoint& start,
                    const TrajectoryPoint& goal) const {
     ParkingPlan plan;

@@ -83,10 +83,14 @@ double ConvexObstacle::distanceTo(Point p) const {
   return distance;
 }
 
-Scene::Scene(AxisAlignedBox bounds, std::vector<ConvexObstacle> obstacles)
-    : bounds_(bounds), obstacles_(std::move(obstacles)) {
-  if (!(bounds.xmin < bounds.xmax && bounds.ymin < bounds.ymax &&
-        std::isfinite(bounds.xmax - bounds.xmin) && std::isfinite(bounds.ymax - bounds.ymin)))
+Scene::Scene(AxisAlignedBox bounds, std::vector<ConvexObstacle> obstacles,
+             std::optional<AxisAlignedBox> search_bounds)
+    : bounds_(bounds), search_bounds_(search_bounds.value_or(bounds)), obstacles_(std::move(obstacles)) {
+  const auto valid = [](const AxisAlignedBox& box) {
+    return box.xmin < box.xmax && box.ymin < box.ymax &&
+           std::isfinite(box.xmax - box.xmin) && std::isfinite(box.ymax - box.ymin);
+  };
+  if (!valid(bounds_) || !valid(search_bounds_))
     throw std::invalid_argument("Invalid H-OBCA search bounds");
 }
 
@@ -123,13 +127,13 @@ bool Scene::overlapsVehicle(const Pose2d& pose, const VehicleParameters& vehicle
   return false;
 }
 
-VehicleParameters PaperVehicle() {
+VehicleParameters PaperVehicle(ParkingPaper paper) {
   VehicleParameters vehicle;
   vehicle.front_overhang = 1.0;
   vehicle.wheelbase = 2.7;
   vehicle.rear_overhang = 1.0;
   vehicle.width = 2.0;
-  vehicle.max_acceleration = 0.4;
+  vehicle.max_acceleration = paper == ParkingPaper::Tcst2021 ? 1.0 : 0.4;
   vehicle.max_velocity = 2.0;
   vehicle.max_steering = 0.6;
   vehicle.max_steering_rate = 0.6;

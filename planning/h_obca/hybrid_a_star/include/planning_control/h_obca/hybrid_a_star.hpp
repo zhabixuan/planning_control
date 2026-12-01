@@ -14,6 +14,7 @@ struct HybridAStarConfig {
   double steering_cost = 0.1;
   double steering_change_cost = 10.0;
   std::size_t max_expansions = 100000;
+  bool sample_obstacle_boundaries = true;  // The CDC experiment uses 0.1 m samples.
 };
 
 class HybridAStar {
