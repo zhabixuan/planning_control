@@ -1,0 +1,20 @@
+Case1 PASS | search 44.5385 ms | optimization 198.249 ms | OBCA converged
+Case2 PASS | search 91.9897 ms | optimization 97.1621 ms | OBCA converged
+Case3 PASS | search 75.2709 ms | optimization 161.273 ms | OBCA converged
+Case4 PASS | search 2.38731 ms | optimization 759.073 ms | OBCA converged
+Case5 FAIL | search 10.8654 ms | optimization 10898.7 ms | IPOPT did not solve the OBCA nonlinear program
+Case6 PASS | search 138.266 ms | optimization 1715.86 ms | OBCA converged
+Case7 FAIL | search 31205.6 ms | optimization 0 ms | Hybrid A* exhausted the search space
+Case8 PASS | search 99.1641 ms | optimization 97.5093 ms | OBCA converged
+Case9 PASS | search 169.387 ms | optimization 111.553 ms | OBCA converged
+Case10 FAIL | search 24.9842 ms | optimization 895.729 ms | IPOPT did not solve the OBCA nonlinear program
+Case11 FAIL | search 3.67396 ms | optimization 1821.17 ms | IPOPT did not solve the OBCA nonlinear program
+Case12 FAIL | search 2.7984 ms | optimization 1622.8 ms | IPOPT did not solve the OBCA nonlinear program
+Case13 FAIL | search 94.8758 ms | optimization 408.198 ms | IPOPT did not solve the OBCA nonlinear program
+Case14 PASS | search 64.2497 ms | optimization 126.595 ms | OBCA converged
+Case15 PASS | search 134.214 ms | optimization 180.547 ms | OBCA converged
+Case16 PASS | search 24.3812 ms | optimization 1482.23 ms | OBCA converged
+Case17 PASS | search 1.7969 ms | optimization 283.271 ms | OBCA converged
+Case18 PASS | search 2.94739 ms | optimization 531.546 ms | OBCA converged
+Case19 FAIL | search 10095.7 ms | optimization 37120.2 ms | IPOPT did not solve the OBCA nonlinear program
+Case20 FAIL | search 1077.7 ms | optimization 16362.5 ms | IPOPT did not solve the OBCA nonlinear program

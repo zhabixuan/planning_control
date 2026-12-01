@@ -19,6 +19,9 @@ dependency).
   *Fast Optimization-Based Trajectory Planning With Cumulative Key Constraints
   for Automated Parking in Unstructured Environments* (IEEE TVT 2025). It
   includes the Hybrid A* warm start and the cumulative V2P trajectory optimizer.
+- [`planning/tdr_obca`](planning/tdr_obca/README.md) implements He et al.'s
+  TDR-OBCA free-space planner (ACC 2021) with Hybrid A*, temporal and dual
+  warm starts, and fixed-step nonlinear trajectory optimization.
 - `control`: artificial-reference terminal-free nonlinear MPC from
   *Artificial Reference-Based Terminal-Free NMPC for Autonomous Parking Among
   Irregularly Placed Vehicles* (IEEE T-ASE 2026). It jointly optimizes actual

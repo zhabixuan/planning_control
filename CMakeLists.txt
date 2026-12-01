@@ -25,6 +25,13 @@ add_library(planning_control
   planning/h_obca/trajectory_smooth/src/warm_start.cpp
   planning/h_obca/trajectory_smooth/src/obca_problem.cpp
   planning/h_obca/trajectory_smooth/src/trajectory_optimizer.cpp
+  planning/tdr_obca/src/scene.cpp
+  planning/tdr_obca/hybrid_a_star/src/hybrid_a_star.cpp
+  planning/tdr_obca/hybrid_a_star/src/reeds_shepp.cpp
+  planning/tdr_obca/trajectory_smooth/src/dual_certificate.cpp
+  planning/tdr_obca/trajectory_smooth/src/warm_start.cpp
+  planning/tdr_obca/trajectory_smooth/src/obca_problem.cpp
+  planning/tdr_obca/trajectory_smooth/src/trajectory_optimizer.cpp
   control/src/artificial_reference_nmpc.cpp)
 target_include_directories(planning_control PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -36,6 +43,9 @@ target_include_directories(planning_control PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/h_obca/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/h_obca/hybrid_a_star/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/h_obca/trajectory_smooth/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/tdr_obca/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/tdr_obca/hybrid_a_star/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/tdr_obca/trajectory_smooth/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/control/include>)
 target_link_libraries(planning_control PUBLIC
   Eigen3::Eigen PkgConfig::IPOPT PkgConfig::OMPL adolc)
@@ -64,4 +74,8 @@ if(BUILD_TESTING)
   add_executable(hobca_tests tests/hobca_tests.cpp)
   target_link_libraries(hobca_tests PRIVATE planning_control)
   add_test(NAME hobca_tests COMMAND hobca_tests)
+
+  add_executable(tdr_obca_tests tests/tdr_obca_tests.cpp)
+  target_link_libraries(tdr_obca_tests PRIVATE planning_control)
+  add_test(NAME tdr_obca_tests COMMAND tdr_obca_tests)
 endif()

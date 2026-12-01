@@ -1,0 +1,20 @@
+Case1 PASS | search 10.4614 ms | optimization 42.3007 ms | OBCA converged with clearance at all trajectory knots
+Case2 PASS | search 14.7283 ms | optimization 113.981 ms | OBCA converged with clearance at all trajectory knots
+Case3 PASS | search 31.6429 ms | optimization 176.877 ms | OBCA converged with clearance at all trajectory knots
+Case4 PASS | search 6.30027 ms | optimization 472.505 ms | OBCA converged with clearance at all trajectory knots
+Case5 PASS | search 14.3101 ms | optimization 4827.5 ms | OBCA converged with clearance at all trajectory knots
+Case6 PASS | search 21.0805 ms | optimization 629.874 ms | OBCA converged with clearance at all trajectory knots
+Case7 FAIL | search 7545.11 ms | optimization 0 ms | Hybrid A* reached its expansion limit
+Case8 PASS | search 3.4868 ms | optimization 69.3959 ms | OBCA converged with clearance at all trajectory knots
+Case9 PASS | search 159.889 ms | optimization 357.683 ms | OBCA converged with clearance at all trajectory knots
+Case10 PASS | search 8.58518 ms | optimization 212.334 ms | OBCA converged with clearance at all trajectory knots
+Case11 PASS | search 5.72451 ms | optimization 267.419 ms | OBCA converged with clearance at all trajectory knots
+Case12 PASS | search 2.99817 ms | optimization 763.353 ms | OBCA converged with clearance at all trajectory knots
+Case13 FAIL | search 10.7106 ms | optimization 550.274 ms | IPOPT did not solve the OBCA nonlinear program
+Case14 PASS | search 33.1774 ms | optimization 159.472 ms | OBCA converged with clearance at all trajectory knots
+Case15 PASS | search 1043.27 ms | optimization 226.142 ms | OBCA converged with clearance at all trajectory knots
+Case16 PASS | search 34.244 ms | optimization 603.464 ms | OBCA converged with clearance at all trajectory knots
+Case17 PASS | search 3.58011 ms | optimization 242.49 ms | OBCA converged with clearance at all trajectory knots
+Case18 PASS | search 4.43444 ms | optimization 595.35 ms | OBCA converged with clearance at all trajectory knots
+Case19 FAIL | search 11514.1 ms | optimization 60142.4 ms | IPOPT did not solve the OBCA nonlinear program
+Case20 FAIL | search 44.2675 ms | optimization 0 ms | Hybrid A* exhausted the search space

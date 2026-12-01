@@ -1,0 +1,20 @@
+Case1 PASS | search 15.112 ms | optimization 132.149 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case2 PASS | search 29.3642 ms | optimization 112.952 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case3 PASS | search 89.476 ms | optimization 272.371 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case4 PASS | search 8.4828 ms | optimization 487.71 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case5 PASS | search 17.0768 ms | optimization 7708.71 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case6 PASS | search 61.4003 ms | optimization 751.933 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case7 FAIL | search 8575.87 ms | optimization 0 ms | Hybrid A* reached its expansion limit
+Case8 PASS | search 13.3962 ms | optimization 142.96 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case9 PASS | search 79.6094 ms | optimization 220.117 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case10 PASS | search 3.77503 ms | optimization 721.458 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case11 PASS | search 4.04016 ms | optimization 216.922 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case12 PASS | search 2.99639 ms | optimization 416.37 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case13 PASS | search 324.067 ms | optimization 856.386 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case14 PASS | search 27.2263 ms | optimization 159.451 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case15 PASS | search 108.583 ms | optimization 324.517 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case16 PASS | search 51.5966 ms | optimization 965.692 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case17 PASS | search 12.5593 ms | optimization 597.304 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case18 PASS | search 4.80072 ms | optimization 1281.53 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case19 PASS | search 18411.7 ms | optimization 12422.1 ms | TDR-OBCA converged with clearance at all trajectory knots
+Case20 FAIL | search 9.91186 ms | optimization 0 ms | Hybrid A* exhausted the search space
