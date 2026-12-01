@@ -86,14 +86,20 @@ Run the planner on TPCAP with:
 ```bash
 planning_control/build/parking_benchmark \
   planning_control/datasets/TPCAP2022/cases \
-  planning_control/output/tpcap2022_improvement3 \
-  improvement3
+  planning_control/output/tpcap2022_improvement4 \
+  improvement4
 ```
 
-The optional fourth argument is `improvement3` (default), `improvement1`, or
-`baseline`. `improvement1` keeps the hybrid geometry but disables the adaptive
-mesh, providing a single-module ablation for improvement 3. `baseline` disables
-both additions.
+The optional fourth argument is `improvement4` (default), `improvement3`,
+`improvement1`, or `baseline`. `improvement4` adds dimensionless per-class
+residual penalties, selective penalty growth, a geometry-change trust region,
+and a strictly feasible anytime archive to improvement 3. `improvement3`
+therefore provides the direct ablation for improvement 4; `improvement1` keeps
+hybrid geometry but disables the adaptive mesh, and `baseline` disables the
+implemented improvement modules.
+
+The measured improvement-4 ablation and its limitations are recorded in
+[`docs/improvement4_tpcap2022_validation.md`](docs/improvement4_tpcap2022_validation.md).
 
 The public one-shot API is `planning_control::ParkingPlanner`. The occupancy
 grid is deliberately middleware-neutral; populate it from a file, perception
@@ -111,3 +117,8 @@ solution. With improvement 3 enabled, `OptimizationResult::converged` requires
 both the paper's `psi_infeasibility < epsilon_tol` condition and an independent
 collision-free, curvature-feasible swept validation. A result that reaches the
 iteration or mesh-refinement limit remains explicitly marked non-converged.
+With improvement 4 enabled, the legacy mixed-unit aggregate is retained for
+comparison, while convergence is decided by every normalized residual class
+passing its own tolerance. Each strictly feasible iterate is archived and the
+lowest time-plus-comfort archive entry is returned if a later solve fails,
+degrades, or exhausts the configured time/iteration budget.

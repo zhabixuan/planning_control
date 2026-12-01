@@ -132,6 +132,23 @@ int main() {
   const auto optimized = straight_optimizer.optimize(straight, initial, terminal);
   Require(optimized.success, "paper OCP smoke test failed");
   Require(optimized.converged, "Algorithm 3 did not reach epsilon_tol");
+  Require(optimized.returned_feasible_archive &&
+              optimized.feasible_archive_updates > 0,
+          "improvement 4 did not preserve and return a feasible archive");
+  Require(optimized.residual_history.size() ==
+              optimized.penalty_weight_history.size() &&
+              !optimized.residual_history.empty(),
+          "improvement 4 residual/penalty histories are incomplete");
+  Require(optimized.residuals.dynamic <
+              optimizer_config.balanced_residual_tolerance &&
+              optimized.residuals.disc_geometry <
+                  optimizer_config.balanced_residual_tolerance &&
+              optimized.residuals.terminal <
+                  optimizer_config.balanced_residual_tolerance &&
+              optimized.residuals.exact_geometry <
+                  optimizer_config.balanced_residual_tolerance &&
+              optimized.residuals.swept == 0.0,
+          "improvement 4 archived a trajectory with a failed residual class");
   Require(std::isfinite(optimized.infeasibility) &&
               optimized.infeasibility < optimizer_config.infeasibility_tolerance,
           "reported infeasibility violates the configured tolerance");

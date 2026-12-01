@@ -38,6 +38,22 @@ struct TrajectoryOptimizerConfig {
   int max_mesh_refinements = 4;
   int max_refinement_knots_per_iteration = 4;
   int max_finite_elements = 80;
+
+  // Improvement 4: dimensionless residual balancing, a geometry-change trust
+  // region, and an independently verified feasible-solution archive.
+  bool use_residual_balancing = true;
+  double dynamic_penalty_initial = 1.0e8;
+  double disc_geometry_penalty_initial = 1.0e8;
+  double terminal_penalty_initial = 1.0e8;
+  double penalty_increase_factor = 10.0;
+  double penalty_sufficient_decrease = 0.5;
+  double maximum_balanced_penalty = 1.0e9;
+  double balanced_residual_tolerance = 1.0e-6;
+  double geometry_change_position_trust_region = 0.35;
+  double geometry_change_heading_trust_region = 0.20;
+  int anytime_quality_iterations = 2;
+  double anytime_time_limit = 60.0;
+  int max_solver_recoveries = 1;
 };
 
 struct CorridorPair {

@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -34,7 +35,15 @@ struct RectangleHalfspace {
 struct HybridCorridorResult {
   std::vector<CorridorPair> corridors;
   std::vector<RectangleHalfspace> halfspaces;
+  std::vector<bool> exact_mask;
   std::size_t exact_knots = 0;
+};
+
+template <class T>
+struct DifferentiableResiduals {
+  T dynamic = 0.0;
+  T disc_geometry = 0.0;
+  T terminal = 0.0;
 };
 
 enum class MeshViolationKind { kCollision, kCurvature, kDynamicDefect };
@@ -393,6 +402,7 @@ HybridCorridorResult BuildHybridCorridors(
   const int finite_elements = static_cast<int>(reference.size()) - 1;
   HybridCorridorResult result;
   result.corridors.reserve(static_cast<std::size_t>(finite_elements));
+  result.exact_mask.assign(reference.size(), false);
   const double disc_radius = vehicle.disc_radius();
   for (int k = 1; k <= finite_elements; ++k) {
     const auto& q = reference[static_cast<std::size_t>(k)];
@@ -421,6 +431,7 @@ HybridCorridorResult BuildHybridCorridors(
     pair.exact_geometry = exact;
     pair.exact_reference = pose;
     if (exact) {
+      result.exact_mask[static_cast<std::size_t>(k)] = true;
       pair.rear = {xr, xr, yr, yr};
       pair.front = {xf, xf, yf, yf};
       auto halfspaces = BuildRectangleHalfspaces(map, pose, vehicle, config, k);
@@ -452,16 +463,23 @@ class PaperBoxNlp final : public Ipopt::TNLP {
               const std::vector<RectangleHalfspace>& halfspaces,
               const Trajectory& guess, double guess_time,
               std::vector<double> interval_fractions,
+              OptimizationPenaltyWeights penalty_weights,
+              std::vector<bool> geometry_change_trust_knots,
               double map_xmin, double map_xmax,
               double map_ymin, double map_ymax)
       : vehicle_(vehicle), config_(config), start_(start), goal_(goal),
         corridors_(corridors), halfspaces_(halfspaces), guess_(guess),
         guess_time_(guess_time), interval_fractions_(std::move(interval_fractions)),
+        penalty_weights_(penalty_weights),
+        geometry_change_trust_knots_(std::move(geometry_change_trust_knots)),
         map_xmin_(map_xmin), map_xmax_(map_xmax),
         map_ymin_(map_ymin), map_ymax_(map_ymax) {
     knots_ = static_cast<int>(guess_.size());
     if (interval_fractions_.size() + 1 != guess_.size())
       throw std::invalid_argument("time mesh must contain one fraction per interval");
+    if (!geometry_change_trust_knots_.empty() &&
+        geometry_change_trust_knots_.size() != guess_.size())
+      throw std::invalid_argument("geometry trust mask must match the trajectory");
     n_ = 1 + knots_ * kVariablesPerKnot;
     solution_.resize(static_cast<std::size_t>(n_));
     tape_tag_ = next_tag_.fetch_add(1);
@@ -531,6 +549,29 @@ class PaperBoxNlp final : public Ipopt::TNLP {
             reference.theta - config_.exact_heading_trust_region;
         upper[Index(k, kTheta)] =
             reference.theta + config_.exact_heading_trust_region;
+      }
+      if (k > 0 && k + 1 < knots_ &&
+          !geometry_change_trust_knots_.empty() &&
+          geometry_change_trust_knots_[static_cast<std::size_t>(k)]) {
+        const auto& reference = guess_[static_cast<std::size_t>(k)];
+        lower[Index(k, kX)] = std::max(
+            lower[Index(k, kX)],
+            reference.x - config_.geometry_change_position_trust_region);
+        upper[Index(k, kX)] = std::min(
+            upper[Index(k, kX)],
+            reference.x + config_.geometry_change_position_trust_region);
+        lower[Index(k, kY)] = std::max(
+            lower[Index(k, kY)],
+            reference.y - config_.geometry_change_position_trust_region);
+        upper[Index(k, kY)] = std::min(
+            upper[Index(k, kY)],
+            reference.y + config_.geometry_change_position_trust_region);
+        lower[Index(k, kTheta)] = std::max(
+            lower[Index(k, kTheta)],
+            reference.theta - config_.geometry_change_heading_trust_region);
+        upper[Index(k, kTheta)] = std::min(
+            upper[Index(k, kTheta)],
+            reference.theta + config_.geometry_change_heading_trust_region);
       }
     }
     fixKnot(0, start_, true, lower, upper);
@@ -641,7 +682,27 @@ class PaperBoxNlp final : public Ipopt::TNLP {
   }
 
   double infeasibility() const { return infeasibilityFunction(solution_.data()); }
+  OptimizationResiduals residuals() const {
+    const auto balanced = balancedResidualFunction(solution_.data());
+    OptimizationResiduals result;
+    result.dynamic = balanced.dynamic;
+    result.disc_geometry = balanced.disc_geometry;
+    result.terminal = balanced.terminal;
+    result.exact_geometry = 0.0;
+    const double exact_scale = std::max(config_.exact_constraint_margin, 0.01);
+    for (const auto& halfspace : halfspaces_) {
+      const double violation = std::max(
+          0.0, config_.exact_constraint_margin -
+                   halfspaceValue(halfspace, solution_.data()));
+      result.exact_geometry +=
+          (violation / exact_scale) * (violation / exact_scale);
+    }
+    return result;
+  }
   double objective() const { return objective_; }
+  double qualityObjective() const {
+    return qualityObjectiveFunction(solution_.data());
+  }
   int status() const { return status_; }
   double finalTime() const { return solution_.empty() ? 0.0 : solution_[0]; }
 
@@ -720,16 +781,89 @@ class PaperBoxNlp final : public Ipopt::TNLP {
     return dynamic_error + geometry_error + sin_error * sin_error + cos_error * cos_error;
   }
 
+  // Dimensionless residuals use fixed SI reference units (1 m, 1 s, 1 rad),
+  // rather than solution-dependent vehicle limits.  Fixed references preserve
+  // the conditioning of the paper's proven penalty while making every group
+  // explicit and comparable across outer iterations.
   template <class T>
-  T objectiveFunction(const T* x) const {
+  DifferentiableResiduals<T> balancedResidualFunction(const T* x) const {
+    DifferentiableResiduals<T> residuals;
+    constexpr double kTimeScale = 1.0;
+    constexpr double kLinearRateScale = 1.0;
+    constexpr double kAngularRateScale = 1.0;
+    constexpr double kLinearAccelerationScale = 1.0;
+    constexpr double kSteeringRateScale = 1.0;
+    constexpr double kGeometryScale = 1.0;
+    for (int k = 0; k < knots_ - 1; ++k) {
+      const T dt = x[0] * interval_fractions_[static_cast<std::size_t>(k)];
+      const T weight = dt / kTimeScale;
+      const T v = x[Index(k, kV)], theta = x[Index(k, kTheta)];
+      const T dx = ((x[Index(k + 1, kX)] - x[Index(k, kX)]) / dt -
+                    v * cos(theta)) / kLinearRateScale;
+      const T dy = ((x[Index(k + 1, kY)] - x[Index(k, kY)]) / dt -
+                    v * sin(theta)) / kLinearRateScale;
+      const T dtheta = ((x[Index(k + 1, kTheta)] - theta) / dt -
+                        v * tan(x[Index(k, kPhi)]) / vehicle_.wheelbase) /
+                       kAngularRateScale;
+      const T dv = ((x[Index(k + 1, kV)] - v) / dt -
+                    x[Index(k, kA)]) / kLinearAccelerationScale;
+      const T dphi = ((x[Index(k + 1, kPhi)] - x[Index(k, kPhi)]) / dt -
+                      x[Index(k, kOmega)]) / kSteeringRateScale;
+      residuals.dynamic +=
+          weight * (dx * dx + dy * dy + dtheta * dtheta + dv * dv +
+                    dphi * dphi);
+    }
+    for (int k = 0; k < knots_; ++k) {
+      const T theta = x[Index(k, kTheta)];
+      const T c = cos(theta), s = sin(theta);
+      const T exf = (x[Index(k, kXf)] - x[Index(k, kX)] -
+                     vehicle_.front_disc_offset() * c) / kGeometryScale;
+      const T eyf = (x[Index(k, kYf)] - x[Index(k, kY)] -
+                     vehicle_.front_disc_offset() * s) / kGeometryScale;
+      const T exr = (x[Index(k, kXr)] - x[Index(k, kX)] -
+                     vehicle_.rear_disc_offset() * c) / kGeometryScale;
+      const T eyr = (x[Index(k, kYr)] - x[Index(k, kY)] -
+                     vehicle_.rear_disc_offset() * s) / kGeometryScale;
+      T weight = 0.0;
+      if (k > 0)
+        weight += x[0] * interval_fractions_[static_cast<std::size_t>(k - 1)] /
+                  (2.0 * kTimeScale);
+      if (k + 1 < knots_)
+        weight += x[0] * interval_fractions_[static_cast<std::size_t>(k)] /
+                  (2.0 * kTimeScale);
+      residuals.disc_geometry +=
+          weight * (exf * exf + eyf * eyf + exr * exr + eyr * eyr);
+    }
+    const T sin_error =
+        sin(x[Index(knots_ - 1, kTheta)]) - std::sin(goal_.theta);
+    const T cos_error =
+        cos(x[Index(knots_ - 1, kTheta)]) - std::cos(goal_.theta);
+    residuals.terminal = sin_error * sin_error + cos_error * cos_error;
+    return residuals;
+  }
+
+  template <class T>
+  T qualityObjectiveFunction(const T* x) const {
     T comfort = 0.0;
     for (int k = 0; k < knots_ - 1; ++k) {
       const T dt = x[0] * interval_fractions_[static_cast<std::size_t>(k)];
-      const T a = x[Index(k, kA)], v = x[Index(k, kV)], omega = x[Index(k, kOmega)];
-      comfort += dt * (a * a + v * v * omega * omega);  // Eq. (10).
+      const T a = x[Index(k, kA)], v = x[Index(k, kV)];
+      const T omega = x[Index(k, kOmega)];
+      comfort += dt * (a * a + v * v * omega * omega);
     }
-    return x[0] + config_.comfort_weight * comfort +
-           config_.penalty_weight * infeasibilityFunction(x);  // Eq. (21).
+    return x[0] + config_.comfort_weight * comfort;
+  }
+
+  template <class T>
+  T objectiveFunction(const T* x) const {
+    if (!config_.use_residual_balancing)
+      return qualityObjectiveFunction(x) +
+             config_.penalty_weight * infeasibilityFunction(x);  // Eq. (21).
+    const auto residuals = balancedResidualFunction(x);
+    return qualityObjectiveFunction(x) +
+           penalty_weights_.dynamic * residuals.dynamic +
+           penalty_weights_.disc_geometry * residuals.disc_geometry +
+           penalty_weights_.terminal * residuals.terminal;
   }
 
   VehicleParameters vehicle_;
@@ -740,6 +874,8 @@ class PaperBoxNlp final : public Ipopt::TNLP {
   const Trajectory& guess_;
   double guess_time_;
   std::vector<double> interval_fractions_;
+  OptimizationPenaltyWeights penalty_weights_;
+  std::vector<bool> geometry_change_trust_knots_;
   double map_xmin_, map_xmax_, map_ymin_, map_ymax_;
   int knots_ = 0, n_ = 0, tape_tag_ = 0, status_ = -1;
   bool tape_created_ = false;
@@ -771,7 +907,20 @@ TrajectoryOptimizer::TrajectoryOptimizer(const OccupancyGrid& map,
       config_.curvature_tolerance < 0.0 ||
       config_.max_mesh_refinements < 0 ||
       config_.max_refinement_knots_per_iteration < 1 ||
-      config_.max_finite_elements < config_.finite_elements) {
+      config_.max_finite_elements < config_.finite_elements ||
+      config_.dynamic_penalty_initial <= 0.0 ||
+      config_.disc_geometry_penalty_initial <= 0.0 ||
+      config_.terminal_penalty_initial <= 0.0 ||
+      config_.penalty_increase_factor <= 1.0 ||
+      config_.penalty_sufficient_decrease <= 0.0 ||
+      config_.penalty_sufficient_decrease >= 1.0 ||
+      config_.maximum_balanced_penalty <= 0.0 ||
+      config_.balanced_residual_tolerance <= 0.0 ||
+      config_.geometry_change_position_trust_region <= 0.0 ||
+      config_.geometry_change_heading_trust_region <= 0.0 ||
+      config_.anytime_quality_iterations < 0 ||
+      config_.anytime_time_limit <= 0.0 ||
+      config_.max_solver_recoveries < 0) {
     throw std::invalid_argument("invalid trajectory optimizer configuration");
   }
 }
@@ -922,6 +1071,11 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
                                                  const TrajectoryPoint& start,
                                                  const TrajectoryPoint& goal) const {
   OptimizationResult result;
+  const auto solve_begin = std::chrono::steady_clock::now();
+  const auto elapsed_seconds = [&]() {
+    return std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - solve_begin).count();
+  };
   Trajectory guess;
   double guess_time = 0.0;
   try {
@@ -933,18 +1087,50 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
   result.final_knots = guess.size();
   OptimizationResult best_swept_safe;
   bool has_swept_safe_archive = false;
-  const auto restore_swept_safe_archive =
-      [&](const std::string& message) -> OptimizationResult {
+  OptimizationResult best_feasible;
+  bool has_feasible_archive = false;
+  OptimizationPenaltyWeights penalty_weights{
+      config_.dynamic_penalty_initial,
+      config_.disc_geometry_penalty_initial,
+      config_.terminal_penalty_initial};
+  OptimizationResiduals previous_residuals;
+  std::vector<bool> previous_exact_mask;
+  int solver_recoveries = 0;
+  const auto restore_archive =
+      [&](const OptimizationResult& archive, const std::string& message,
+          bool strict_feasible) -> OptimizationResult {
     const int completed_iterations = result.outer_iterations;
     const int completed_refinements = result.mesh_refinements;
+    const int completed_recoveries = result.solver_recoveries;
     const auto full_history = result.infeasibility_history;
-    result = best_swept_safe;
+    const auto full_residual_history = result.residual_history;
+    const auto full_penalty_history = result.penalty_weight_history;
+    const int archive_updates = result.feasible_archive_updates;
+    const int first_feasible = result.first_feasible_iteration;
+    result = archive;
     result.outer_iterations = completed_iterations;
     result.mesh_refinements = completed_refinements;
+    result.solver_recoveries = completed_recoveries;
     result.infeasibility_history = full_history;
-    result.converged = result.infeasibility < config_.infeasibility_tolerance;
+    result.residual_history = full_residual_history;
+    result.penalty_weight_history = full_penalty_history;
+    result.feasible_archive_updates = archive_updates;
+    result.first_feasible_iteration = first_feasible;
+    result.converged = strict_feasible;
+    result.returned_feasible_archive = strict_feasible;
     result.message = message;
     return result;
+  };
+
+  const auto increase_stagnant_penalty =
+      [&](double current, double previous, double* weight) {
+    if (!config_.use_residual_balancing ||
+        current <= config_.balanced_residual_tolerance ||
+        !std::isfinite(previous) ||
+        current <= config_.penalty_sufficient_decrease * previous)
+      return;
+    *weight = std::min(config_.maximum_balanced_penalty,
+                       *weight * config_.penalty_increase_factor);
   };
 
   std::vector<bool> forced_exact(guess.size(), false);
@@ -955,17 +1141,55 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
   for (int iteration = 1;
        iteration <= config_.max_outer_iterations + result.mesh_refinements;
        ++iteration) {
+    if (config_.use_residual_balancing &&
+        elapsed_seconds() >= config_.anytime_time_limit) {
+      if (has_feasible_archive)
+        return restore_archive(
+            best_feasible,
+            "Improvement 4 time budget reached; returned best feasible archive",
+            true);
+      result.message =
+          "Improvement 4 time budget reached before a strictly feasible iterate";
+      return result;
+    }
     HybridCorridorResult geometry;
     try {
       geometry = BuildHybridCorridors(
           map_, vehicle_, config_, guess, &forced_exact);
     }
-    catch (const std::exception& e) { result.message = e.what(); return result; }
+    catch (const std::exception& e) {
+      if (has_feasible_archive)
+        return restore_archive(
+            best_feasible,
+            std::string("Improvement 4 corridor update failed; returned best feasible archive: ") +
+                e.what(),
+            true);
+      result.message = e.what(); return result;
+    }
+
+    std::vector<bool> geometry_change_trust_knots(guess.size(), false);
+    if (config_.use_residual_balancing && !previous_exact_mask.empty()) {
+      if (previous_exact_mask.size() == geometry.exact_mask.size()) {
+        for (std::size_t k = 0; k < geometry.exact_mask.size(); ++k) {
+          if (previous_exact_mask[k] == geometry.exact_mask[k]) continue;
+          geometry_change_trust_knots[k] = true;
+        }
+      } else {
+        // A refined mesh has different indices. Restrict only exact knots
+        // rather than freezing their ordinary neighbours.
+        for (std::size_t k = 0; k < geometry.exact_mask.size(); ++k) {
+          if (!geometry.exact_mask[k]) continue;
+          geometry_change_trust_knots[k] = true;
+        }
+      }
+    }
+    previous_exact_mask = geometry.exact_mask;
 
     Ipopt::SmartPtr<PaperBoxNlp> problem = new PaperBoxNlp(
         vehicle_, config_, start, goal, geometry.corridors,
         geometry.halfspaces, guess, guess_time,
         MeshFractions(guess, guess_time),
+        penalty_weights, std::move(geometry_change_trust_knots),
         map_.origin_x(), map_.max_x(), map_.origin_y(), map_.max_y());
     Ipopt::SmartPtr<Ipopt::IpoptApplication> app = IpoptApplicationFactory();
     app->Options()->SetIntegerValue("print_level", config_.ipopt_print_level);
@@ -975,16 +1199,48 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     app->Options()->SetStringValue("hessian_approximation", "limited-memory");
     app->Options()->SetStringValue("linear_solver", "mumps");
     app->Options()->SetStringValue("mu_strategy", "adaptive");
+    if (config_.use_residual_balancing) {
+      const double remaining = std::max(
+          0.1, config_.anytime_time_limit - elapsed_seconds());
+      app->Options()->SetNumericValue("max_wall_time", remaining);
+    }
     if (app->Initialize() != Ipopt::Solve_Succeeded) {
+      if (has_feasible_archive)
+        return restore_archive(best_feasible,
+            "Improvement 4 IPOPT initialization failed; returned best feasible archive",
+            true);
       result.message = "IPOPT initialization failed"; return result;
     }
     const auto status = app->OptimizeTNLP(problem);
     const bool usable = status == Ipopt::Solve_Succeeded ||
         status == Ipopt::Solved_To_Acceptable_Level ||
         status == Ipopt::Search_Direction_Becomes_Too_Small ||
-        status == Ipopt::Maximum_Iterations_Exceeded;
+        status == Ipopt::Maximum_Iterations_Exceeded ||
+        status == Ipopt::Maximum_CpuTime_Exceeded ||
+        status == Ipopt::Maximum_WallTime_Exceeded;
     if (!usable) {
       result.solver_status = static_cast<int>(status);
+      if (has_feasible_archive)
+        return restore_archive(
+            best_feasible,
+            "Improvement 4 NLP failed; returned best feasible archive",
+            true);
+      if (config_.use_residual_balancing && result.success &&
+          solver_recoveries < config_.max_solver_recoveries &&
+          iteration < config_.max_outer_iterations + result.mesh_refinements) {
+        ++solver_recoveries;
+        result.solver_recoveries = solver_recoveries;
+        guess = result.trajectory;
+        guess_time = result.final_time;
+        if (result.residuals.dynamic > config_.balanced_residual_tolerance)
+          penalty_weights.dynamic = config_.maximum_balanced_penalty;
+        if (result.residuals.disc_geometry >
+            config_.balanced_residual_tolerance)
+          penalty_weights.disc_geometry = config_.maximum_balanced_penalty;
+        if (result.residuals.terminal > config_.balanced_residual_tolerance)
+          penalty_weights.terminal = config_.maximum_balanced_penalty;
+        continue;
+      }
       result.message = "IPOPT failed to solve the box-constrained intermediate OCP";
       return result;
     }
@@ -993,6 +1249,10 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     result.infeasibility = problem->infeasibility();
     result.infeasibility_history.push_back(result.infeasibility);
     result.objective = problem->objective();
+    result.quality_objective = problem->qualityObjective();
+    result.residuals = problem->residuals();
+    result.penalty_weights = penalty_weights;
+    result.penalty_weight_history.push_back(penalty_weights);
     result.solver_status = problem->status();
     result.outer_iterations = iteration;
     result.exact_geometry_knots = geometry.exact_knots;
@@ -1025,6 +1285,40 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     result.minimum_swept_clearance = swept.report.minimum_clearance;
     result.maximum_swept_curvature = swept.report.maximum_curvature;
     result.maximum_dynamic_defect = swept.report.maximum_dynamic_defect;
+    const double curvature_limit =
+        std::tan(vehicle_.max_steering) / vehicle_.wheelbase;
+    const double curvature_excess = std::max(
+        0.0, result.maximum_swept_curvature - curvature_limit -
+                 config_.curvature_tolerance);
+    result.residuals.swept =
+        static_cast<double>(result.swept_collision_intervals) +
+        (curvature_excess / std::max(curvature_limit, 1.0e-3)) *
+            (curvature_excess / std::max(curvature_limit, 1.0e-3));
+    if (rectangle_collision) result.residuals.swept += 1.0;
+    result.residual_history.push_back(result.residuals);
+
+    increase_stagnant_penalty(
+        result.residuals.dynamic, previous_residuals.dynamic,
+        &penalty_weights.dynamic);
+    increase_stagnant_penalty(
+        result.residuals.disc_geometry, previous_residuals.disc_geometry,
+        &penalty_weights.disc_geometry);
+    increase_stagnant_penalty(
+        result.residuals.terminal, previous_residuals.terminal,
+        &penalty_weights.terminal);
+    previous_residuals = result.residuals;
+
+    const bool balanced_residuals_feasible =
+        result.residuals.dynamic < config_.balanced_residual_tolerance &&
+        result.residuals.disc_geometry < config_.balanced_residual_tolerance &&
+        result.residuals.terminal < config_.balanced_residual_tolerance &&
+        result.residuals.exact_geometry < config_.balanced_residual_tolerance;
+    const bool strictly_feasible =
+        !rectangle_collision && result.continuous_collision_free &&
+        result.swept_curvature_feasible && result.residuals.swept == 0.0 &&
+        (config_.use_residual_balancing
+             ? balanced_residuals_feasible
+             : result.infeasibility < config_.infeasibility_tolerance);
 
     // Mesh refinement and later penalty iterations may move an already safe
     // trajectory back across an obstacle corner.  Preserve the lowest-defect
@@ -1038,6 +1332,26 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
       has_swept_safe_archive = true;
     }
 
+    if (config_.use_residual_balancing && strictly_feasible &&
+        (!has_feasible_archive ||
+         result.quality_objective < best_feasible.quality_objective)) {
+      ++result.feasible_archive_updates;
+      if (result.first_feasible_iteration == 0)
+        result.first_feasible_iteration = iteration;
+      result.converged = true;
+      best_feasible = result;
+      has_feasible_archive = true;
+    }
+
+    if (config_.use_residual_balancing && has_feasible_archive &&
+        iteration >= result.first_feasible_iteration +
+                         config_.anytime_quality_iterations) {
+      return restore_archive(
+          best_feasible,
+          "Improvement 4 returned the best strictly feasible anytime iterate",
+          true);
+    }
+
     if (rectangle_collision &&
         iteration < config_.max_outer_iterations + result.mesh_refinements) {
       // The NLP moved a previously ordinary node outside its conservative
@@ -1048,8 +1362,8 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
 
     const bool mesh_acceptable = !config_.use_adaptive_mesh ||
         (result.continuous_collision_free && result.swept_curvature_feasible);
-    if (!rectangle_collision && mesh_acceptable &&
-        result.infeasibility < config_.infeasibility_tolerance) {
+    if (!config_.use_residual_balancing && !rectangle_collision &&
+        mesh_acceptable && result.infeasibility < config_.infeasibility_tolerance) {
       result.converged = true;
       result.message = config_.use_adaptive_mesh
           ? "Algorithm 3 converged with continuous swept validation"
@@ -1080,6 +1394,12 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     guess = result.trajectory;
     guess_time = result.final_time;
   }
+  if (config_.use_residual_balancing && has_feasible_archive) {
+    return restore_archive(
+        best_feasible,
+        "Improvement 4 reached its iteration limit; returned best feasible archive",
+        true);
+  }
   const bool final_collision = std::any_of(
       result.trajectory.begin(), result.trajectory.end(),
       [&](const TrajectoryPoint& q) {
@@ -1087,10 +1407,11 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
       });
   if ((final_collision || !result.continuous_collision_free ||
        !result.swept_curvature_feasible) && has_swept_safe_archive) {
-    return restore_swept_safe_archive(
+    return restore_archive(best_swept_safe,
         best_swept_safe.infeasibility < config_.infeasibility_tolerance
             ? "Algorithm 3 returned archived continuously safe converged iterate"
-            : "Algorithm 3 returned best archived continuously safe iterate");
+            : "Algorithm 3 returned best archived continuously safe iterate",
+        best_swept_safe.infeasibility < config_.infeasibility_tolerance);
   }
   if (final_collision) {
     result.message = "Algorithm 3 reached iter_max with exact-rectangle collision";

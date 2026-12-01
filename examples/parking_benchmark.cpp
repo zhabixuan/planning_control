@@ -54,8 +54,16 @@ struct CaseMetrics {
   int outer_iterations = 0;
   double coarse_ms = 0.0, optimization_ms = 0.0;
   double final_time = 0.0, infeasibility = planning_control::kInfinity;
+  double quality_objective = planning_control::kInfinity;
+  planning_control::OptimizationResiduals residuals;
+  planning_control::OptimizationPenaltyWeights penalty_weights;
+  int feasible_archive_updates = 0, first_feasible_iteration = 0;
+  int solver_recoveries = 0;
+  bool returned_feasible_archive = false;
   std::string message;
   std::string infeasibility_history;
+  std::string residual_history;
+  std::string penalty_weight_history;
 };
 
 std::vector<double> ReadNumbers(const fs::path& file) {
@@ -276,9 +284,34 @@ std::string JoinHistory(const std::vector<double>& values) {
   return out.str();
 }
 
+std::string JoinResidualHistory(
+    const std::vector<planning_control::OptimizationResiduals>& values) {
+  std::ostringstream out;
+  out << std::setprecision(6);
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    if (i) out << ';';
+    const auto& r = values[i];
+    out << r.dynamic << '|' << r.disc_geometry << '|' << r.terminal << '|'
+        << r.exact_geometry << '|' << r.swept;
+  }
+  return out.str();
+}
+
+std::string JoinPenaltyHistory(
+    const std::vector<planning_control::OptimizationPenaltyWeights>& values) {
+  std::ostringstream out;
+  out << std::setprecision(6);
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    if (i) out << ';';
+    const auto& w = values[i];
+    out << w.dynamic << '|' << w.disc_geometry << '|' << w.terminal;
+  }
+  return out.str();
+}
+
 void WriteSummaryCsv(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
   std::ofstream out(file);
-  out << "case,coarse_success,optimization_success,converged,expanded_nodes,coarse_points,optimized_points,disc_false_positive_checks,exact_geometry_knots,exact_geometry_constraints,rectangle_collision_knots,continuous_collision_free,swept_curvature_feasible,swept_checked_samples,swept_collision_intervals,minimum_swept_clearance,maximum_swept_curvature,maximum_dynamic_defect,initial_knots,final_knots,mesh_refinements,outer_iterations,coarse_ms,optimization_ms,total_ms,coarse_s,optimization_s,total_s,final_time,infeasibility,message,infeasibility_history\n";
+  out << "case,coarse_success,optimization_success,converged,expanded_nodes,coarse_points,optimized_points,disc_false_positive_checks,exact_geometry_knots,exact_geometry_constraints,rectangle_collision_knots,continuous_collision_free,swept_curvature_feasible,swept_checked_samples,swept_collision_intervals,minimum_swept_clearance,maximum_swept_curvature,maximum_dynamic_defect,initial_knots,final_knots,mesh_refinements,outer_iterations,coarse_ms,optimization_ms,total_ms,coarse_s,optimization_s,total_s,final_time,infeasibility,quality_objective,residual_dynamic,residual_disc_geometry,residual_terminal,residual_exact_geometry,residual_swept,penalty_dynamic,penalty_disc_geometry,penalty_terminal,solver_recoveries,feasible_archive_updates,first_feasible_iteration,returned_feasible_archive,message,infeasibility_history,residual_history,penalty_weight_history\n";
   for (const auto& m : metrics) {
     const double total_ms = m.coarse_ms + m.optimization_ms;
     out << m.id << ',' << m.coarse_success << ',' << m.optimization_success << ',' << m.converged
@@ -293,8 +326,16 @@ void WriteSummaryCsv(const fs::path& file, const std::vector<CaseMetrics>& metri
         << m.outer_iterations << ',' << m.coarse_ms << ','
         << m.optimization_ms << ',' << total_ms << ','
         << m.coarse_ms / 1000.0 << ',' << m.optimization_ms / 1000.0 << ','
-        << total_ms / 1000.0 << ',' << m.final_time << ',' << m.infeasibility << ",\""
-        << m.message << "\",\"" << m.infeasibility_history << "\"\n";
+        << total_ms / 1000.0 << ',' << m.final_time << ',' << m.infeasibility << ','
+        << m.quality_objective << ',' << m.residuals.dynamic << ','
+        << m.residuals.disc_geometry << ',' << m.residuals.terminal << ','
+        << m.residuals.exact_geometry << ',' << m.residuals.swept << ','
+        << m.penalty_weights.dynamic << ',' << m.penalty_weights.disc_geometry << ','
+        << m.penalty_weights.terminal << ',' << m.solver_recoveries << ','
+        << m.feasible_archive_updates << ','
+        << m.first_feasible_iteration << ',' << m.returned_feasible_archive << ",\""
+        << m.message << "\",\"" << m.infeasibility_history << "\",\""
+        << m.residual_history << "\",\"" << m.penalty_weight_history << "\"\n";
   }
 }
 
@@ -350,13 +391,12 @@ void WriteIndex(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
 int main(int argc, char** argv) {
   const fs::path input = argc > 1 ? argv[1] : "ParkingBenchmarkCases";
   const fs::path output = argc > 2 ? argv[2] : "output/parking_benchmark_hybrid_a_star";
-  const std::string mode = argc > 3 ? argv[3] : "improvement3";
+  const std::string mode = argc > 3 ? argv[3] : "improvement4";
   if (mode != "baseline" && mode != "improvement1" &&
-      mode != "improvement3") {
-    std::cerr << "Mode must be 'baseline', 'improvement1', or 'improvement3'\n";
+      mode != "improvement3" && mode != "improvement4") {
+    std::cerr << "Mode must be 'baseline', 'improvement1', 'improvement3', or 'improvement4'\n";
     return 1;
   }
-  fs::create_directories(output);
   const VehicleParameters vehicle;
   HybridAStarConfig search;
   search.xy_resolution = 0.2;
@@ -366,7 +406,28 @@ int main(int argc, char** argv) {
   const bool use_hybrid_geometry = mode != "baseline";
   search.use_hybrid_geometry = use_hybrid_geometry;
   optimization.use_hybrid_geometry = use_hybrid_geometry;
-  optimization.use_adaptive_mesh = mode == "improvement3";
+  optimization.use_adaptive_mesh =
+      mode == "improvement3" || mode == "improvement4";
+  optimization.use_residual_balancing = mode == "improvement4";
+  if (argc > 5 || (argc == 5 && !optimization.use_residual_balancing)) {
+    std::cerr << "Usage: parking_benchmark [input [output [mode "
+                 "[improvement4_residual_tolerance]]]]\n";
+    return 1;
+  }
+  if (argc == 5) {
+    try {
+      const std::string value = argv[4];
+      std::size_t parsed = 0;
+      const double tolerance = std::stod(value, &parsed);
+      if (parsed != value.size() || !std::isfinite(tolerance) || tolerance <= 0.0)
+        throw std::invalid_argument("invalid residual tolerance");
+      optimization.balanced_residual_tolerance = tolerance;
+    } catch (const std::exception&) {
+      std::cerr << "Improvement 4 residual tolerance must be a positive finite number\n";
+      return 1;
+    }
+  }
+  fs::create_directories(output);
   std::vector<CaseMetrics> all_metrics;
   int case_count = 0;
   while (fs::exists(input / ("Case" + std::to_string(case_count + 1) + ".csv"))) ++case_count;
@@ -413,6 +474,13 @@ int main(int argc, char** argv) {
         metrics.initial_knots = optimized.initial_knots;
         metrics.final_knots = optimized.final_knots;
         metrics.mesh_refinements = optimized.mesh_refinements;
+        metrics.quality_objective = optimized.quality_objective;
+        metrics.residuals = optimized.residuals;
+        metrics.penalty_weights = optimized.penalty_weights;
+        metrics.solver_recoveries = optimized.solver_recoveries;
+        metrics.feasible_archive_updates = optimized.feasible_archive_updates;
+        metrics.first_feasible_iteration = optimized.first_feasible_iteration;
+        metrics.returned_feasible_archive = optimized.returned_feasible_archive;
         metrics.infeasibility = optimized.infeasibility; metrics.message = optimized.message;
         metrics.rectangle_collision_knots = static_cast<std::size_t>(std::count_if(
             optimized.trajectory.begin(), optimized.trajectory.end(),
@@ -425,6 +493,9 @@ int main(int argc, char** argv) {
               std::to_string(metrics.rectangle_collision_knots) + " knot(s)";
         }
         metrics.infeasibility_history = JoinHistory(optimized.infeasibility_history);
+        metrics.residual_history = JoinResidualHistory(optimized.residual_history);
+        metrics.penalty_weight_history =
+            JoinPenaltyHistory(optimized.penalty_weight_history);
         if (!optimized.trajectory.empty()) {
           try { corridors = optimizer.buildCorridors(optimized.trajectory); }
           catch (const std::exception& e) {

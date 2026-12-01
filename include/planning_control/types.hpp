@@ -91,6 +91,23 @@ struct PlanResult {
   std::string message;
 };
 
+// Dimensionless residual groups used by improvement 4.  The first three are
+// differentiable and receive independent penalty weights.  Exact-geometry
+// and swept-motion residuals are reported by their independent validators.
+struct OptimizationResiduals {
+  double dynamic = kInfinity;
+  double disc_geometry = kInfinity;
+  double terminal = kInfinity;
+  double exact_geometry = kInfinity;
+  double swept = kInfinity;
+};
+
+struct OptimizationPenaltyWeights {
+  double dynamic = 0.0;
+  double disc_geometry = 0.0;
+  double terminal = 0.0;
+};
+
 struct OptimizationResult {
   bool success = false;
   bool converged = false;
@@ -98,8 +115,15 @@ struct OptimizationResult {
   double final_time = 0.0;
   double infeasibility = kInfinity;
   double objective = kInfinity;
+  // Time + comfort objective without feasibility penalties.  Feasible archive
+  // entries are compared using this value.
+  double quality_objective = kInfinity;
+  OptimizationResiduals residuals;
+  OptimizationPenaltyWeights penalty_weights;
   // Per-outer-iteration psi values (Algorithm 3); used by the report figures.
   std::vector<double> infeasibility_history;
+  std::vector<OptimizationResiduals> residual_history;
+  std::vector<OptimizationPenaltyWeights> penalty_weight_history;
   int outer_iterations = 0;
   int solver_status = -1;
   std::size_t exact_geometry_knots = 0;
@@ -114,6 +138,10 @@ struct OptimizationResult {
   std::size_t initial_knots = 0;
   std::size_t final_knots = 0;
   int mesh_refinements = 0;
+  int solver_recoveries = 0;
+  int feasible_archive_updates = 0;
+  int first_feasible_iteration = 0;
+  bool returned_feasible_archive = false;
   std::string message;
 };
 
