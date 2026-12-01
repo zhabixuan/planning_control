@@ -15,6 +15,10 @@ dependency).
   time-energy cost (10), infeasibility terms (17)-(20), box-constrained
   intermediate OCP (21)-(22), explicit first-order Runge-Kutta transcription,
   and outer-loop Algorithm 3.
+- [`planning/tpckc`](planning/tpckc/README.md) implements Guo et al.'s
+  *Fast Optimization-Based Trajectory Planning With Cumulative Key Constraints
+  for Automated Parking in Unstructured Environments* (IEEE TVT 2025). It
+  includes the Hybrid A* warm start and the cumulative V2P trajectory optimizer.
 - `control`: artificial-reference terminal-free nonlinear MPC from
   *Artificial Reference-Based Terminal-Free NMPC for Autonomous Parking Among
   Irregularly Placed Vehicles* (IEEE T-ASE 2026). It jointly optimizes actual
@@ -100,6 +104,16 @@ implemented improvement modules.
 
 The measured improvement-4 ablation and its limitations are recorded in
 [`docs/improvement4_tpcap2022_validation.md`](docs/improvement4_tpcap2022_validation.md).
+
+Run the TPCKC planner on the same dataset with `tpckc` mode. Append a case
+number to run just that scene.
+
+```bash
+planning_control/build/parking_benchmark \
+  planning_control/datasets/TPCAP2022/cases \
+  planning_control/output/tpckc \
+  tpckc
+```
 
 The public one-shot API is `planning_control::ParkingPlanner`. The occupancy
 grid is deliberately middleware-neutral; populate it from a file, perception

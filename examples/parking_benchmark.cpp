@@ -1,4 +1,5 @@
 #include "planning_control/parking_planner.hpp"
+#include "planning_control/tpckc/parking_planner.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -27,6 +29,7 @@ using planning_control::TrajectoryOptimizer;
 using planning_control::TrajectoryOptimizerConfig;
 using planning_control::TrajectoryPoint;
 using planning_control::VehicleParameters;
+namespace tpckc = planning_control::tpckc;
 
 namespace {
 
@@ -163,18 +166,18 @@ std::string EscapeXml(const std::string& text) {
 }
 
 void WriteTrajectoryCsv(const fs::path& file, const PlanResult& coarse,
-                        const OptimizationResult& optimized,
-                        const std::vector<CorridorPair>& corridors) {
+                        const planning_control::Trajectory& trajectory,
+                        const std::vector<CorridorPair>& corridors, int precision = 12) {
   std::ofstream out(file);
   out << "kind,index,x,y,theta,v,phi,a,omega,t,xmin,xmax,ymin,ymax\n";
-  out << std::setprecision(12);
+  out << std::setprecision(precision);
   for (std::size_t i = 0; i < coarse.path.size(); ++i) {
     const auto& p = coarse.path[i];
     out << "coarse," << i << ',' << p.x << ',' << p.y << ',' << p.theta
-        << ",,,,,,,,\n";
+        << ",,,,,,,,,\n";
   }
-  for (std::size_t i = 0; i < optimized.trajectory.size(); ++i) {
-    const auto& q = optimized.trajectory[i];
+  for (std::size_t i = 0; i < trajectory.size(); ++i) {
+    const auto& q = trajectory[i];
     out << "optimized," << i << ',' << q.x << ',' << q.y << ',' << q.theta << ','
         << q.v << ',' << q.phi << ',' << q.a << ',' << q.omega << ',' << q.t
         << ",,,,\n";
@@ -192,7 +195,7 @@ void WriteTrajectoryCsv(const fs::path& file, const PlanResult& coarse,
 void WriteSvg(const fs::path& file, int case_id, const BenchmarkCase& c,
               const PlanResult& coarse, const OptimizationResult& optimized,
               const std::vector<CorridorPair>& corridors,
-              const VehicleParameters& vehicle) {
+              const VehicleParameters& vehicle, bool tpckc_mode = false) {
   constexpr double canvas_w = 1000.0, canvas_h = 760.0, margin = 55.0;
   const double world_w = c.xmax - c.xmin, world_h = c.ymax - c.ymin;
   const double scale = std::min((canvas_w - 2 * margin) / world_w,
@@ -206,8 +209,9 @@ void WriteSvg(const fs::path& file, int case_id, const BenchmarkCase& c,
   out << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1000\" height=\"760\" viewBox=\"0 0 1000 760\">\n";
   out << "<rect width=\"1000\" height=\"760\" fill=\"#fafafa\"/>\n";
   out << "<text x=\"28\" y=\"30\" font-family=\"sans-serif\" font-size=\"20\" fill=\"#17202a\">Case " << case_id
-      << " · Hybrid A* + lightweight trajectory optimization</text>\n";
-  const std::string status = optimized.converged
+      << (tpckc_mode ? " · Hybrid A* + TPCKC" : " · Hybrid A* + lightweight trajectory optimization")
+      << "</text>\n";
+  const std::string status = tpckc_mode ? optimized.message : optimized.converged
       ? "Optimization converged · psi=" + std::to_string(optimized.infeasibility)
       : (optimized.success ? "Intermediate trajectory only · not converged"
                            : "Optimization unavailable · Hybrid A* result only");
@@ -266,12 +270,12 @@ void WriteSvg(const fs::path& file, int case_id, const BenchmarkCase& c,
       << "<line x1=\"610\" y1=\"28\" x2=\"646\" y2=\"28\" stroke=\"#7c3aed\" stroke-width=\"2\" stroke-dasharray=\"6 4\"/>"
       << "<text x=\"652\" y=\"33\">Hybrid A*</text>"
       << "<line x1=\"750\" y1=\"28\" x2=\"786\" y2=\"28\" stroke=\"#059669\" stroke-width=\"3\"/>"
-      << "<text x=\"792\" y=\"33\">Optimized</text>"
-      << "<rect x=\"610\" y=\"43\" width=\"20\" height=\"10\" fill=\"#2563eb\" fill-opacity=\".16\"/>"
+      << "<text x=\"792\" y=\"33\">Optimized</text>";
+  if (!tpckc_mode) out << "<rect x=\"610\" y=\"43\" width=\"20\" height=\"10\" fill=\"#2563eb\" fill-opacity=\".16\"/>"
       << "<text x=\"636\" y=\"53\">Rear corridor</text>"
       << "<rect x=\"750\" y=\"43\" width=\"20\" height=\"10\" fill=\"#f97316\" fill-opacity=\".16\"/>"
-      << "<text x=\"776\" y=\"53\">Front corridor</text></g>\n";
-  out << "</svg>\n";
+      << "<text x=\"776\" y=\"53\">Front corridor</text>";
+  out << "</g>\n</svg>\n";
 }
 
 std::string JoinHistory(const std::vector<double>& values) {
@@ -386,15 +390,136 @@ void WriteIndex(const fs::path& file, const std::vector<CaseMetrics>& metrics) {
   out << "</div>";
 }
 
+struct StageTimer {
+  std::optional<double>& milliseconds;
+  const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+
+  ~StageTimer() {
+    milliseconds = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - begin).count();
+  }
+};
+
+int RunTpckc(const fs::path& input, const fs::path& output, int selected_case) {
+  fs::create_directories(output);
+  std::ofstream summary(output / "summary.csv"), stages(output / "stages.csv");
+  if (!summary || !stages) throw std::runtime_error("cannot open TPCKC benchmark output");
+  summary << "case,success,coarse_success,v2p_converged,overlapping_knots,expanded_nodes,knots,"
+             "final_time,objective,max_dynamic_defect,hybrid_a_star_ms,optimization_ms,message\n";
+  summary << std::setprecision(12);
+  stages << "case,solve,stage,type_a_constraints,type_b_constraints,ipopt_status\n";
+  const auto vehicle = tpckc::PaperVehicle();
+  const tpckc::HybridAStar search(vehicle);
+  const tpckc::TrajectoryOptimizer optimizer(vehicle);
+  int total = 0, solved = 0;
+  for (int id = selected_case > 0 ? selected_case : 1;
+       selected_case == 0 || id == selected_case; ++id) {
+    const auto name = "Case" + std::to_string(id);
+    if (!fs::exists(input / (name + ".csv"))) break;
+    ++total;
+    std::optional<BenchmarkCase> case_data;
+    PlanResult coarse;
+    tpckc::OptimizationResult result;
+    std::optional<double> search_ms, optimization_ms;
+    try {
+      const auto& c = case_data.emplace(ReadCase(input / (name + ".csv")));
+      std::vector<tpckc::Polygon> obstacles;
+      for (const auto& obstacle : c.obstacles) {
+        auto& polygon = obstacles.emplace_back();
+        for (const auto& p : obstacle.vertices) polygon.push_back({p.x, p.y});
+      }
+      const tpckc::Scene scene({c.xmin, c.xmax, c.ymin, c.ymax}, obstacles);
+      {
+        const StageTimer timer{search_ms};
+        coarse = search.plan(scene, c.start, c.goal);
+      }
+      if (coarse.success) {
+        const StageTimer timer{optimization_ms};
+        result = optimizer.optimize(scene, coarse, {c.start.x, c.start.y, c.start.theta},
+                                    {c.goal.x, c.goal.y, c.goal.theta});
+      } else {
+        result.message = coarse.message;
+      }
+    } catch (const std::exception& error) {
+      result.message = error.what();
+    }
+    const bool success = result.success && result.overlapping_knots == 0;
+    solved += success;
+    summary << id << ',' << success << ',' << coarse.success << ',' << result.success << ','
+            << result.overlapping_knots << ',' << coarse.expanded_nodes << ','
+            << result.trajectory.size() << ','
+            << (result.trajectory.empty() ? 0.0 : result.trajectory.back().t) << ','
+            << result.objective << ',' << result.max_dynamic_defect << ',';
+    if (search_ms) summary << *search_ms;
+    summary << ',';
+    if (optimization_ms) summary << *optimization_ms;
+    summary << ",\"";
+    for (const char c : result.message) {
+      if (c == '"') summary << '"';
+      summary << c;
+    }
+    summary << "\"" << std::endl;
+
+    for (std::size_t i = 0; i < result.stages.size(); ++i) {
+      const auto& stage = result.stages[i];
+      const char* label = stage.stage == tpckc::SolveStage::First ? "first" :
+          stage.stage == tpckc::SolveStage::Intermediate ? "intermediate" : "final_trial";
+      stages << id << ',' << i + 1 << ',' << label << ',' << stage.type_a_constraints << ','
+             << stage.type_b_constraints << ',' << stage.ipopt_status << std::endl;
+    }
+    std::cout << std::fixed << std::setprecision(3) << name
+              << (success ? " PASS" : " FAIL") << " | Hybrid A*: ";
+    if (search_ms) std::cout << *search_ms << " ms";
+    else std::cout << "not run";
+    std::cout << " | Trajectory optimization: ";
+    if (optimization_ms) std::cout << *optimization_ms << " ms";
+    else std::cout << "not run";
+    if (!success) std::cout << " | " << result.message;
+    std::cout << std::endl;
+
+    if (case_data) {
+      OptimizationResult plot;
+      plot.trajectory = std::move(result.trajectory);
+      plot.message = result.message;
+      plot.converged = success;
+      WriteTrajectoryCsv(output / (name + ".csv"), coarse, plot.trajectory, {},
+                         std::numeric_limits<double>::max_digits10);
+      WriteSvg(output / (name + ".svg"), id, *case_data, coarse, plot, {}, vehicle, true);
+    }
+  }
+  if (total == 0) {
+    std::cerr << "No selected CaseN.csv files found in " << input << '\n';
+    return 1;
+  }
+  std::cout << "TPCKC solved " << solved << '/' << total << " cases. Output: " << output << '\n';
+  return solved == total ? 0 : 2;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   const fs::path input = argc > 1 ? argv[1] : "ParkingBenchmarkCases";
   const fs::path output = argc > 2 ? argv[2] : "output/parking_benchmark_hybrid_a_star";
   const std::string mode = argc > 3 ? argv[3] : "improvement4";
+  if (mode == "tpckc") {
+    int selected_case = 0;
+    if (argc > 4) {
+      const std::string value = argv[4];
+      try {
+        std::size_t parsed = 0;
+        selected_case = std::stoi(value, &parsed);
+        if (argc != 5 || parsed != value.size() || selected_case <= 0)
+          throw std::invalid_argument("expected a positive case number");
+      } catch (const std::exception&) {
+        std::cerr << "Usage: parking_benchmark input output tpckc [case_number]\n";
+        return 1;
+      }
+    }
+    return RunTpckc(input, output, selected_case);
+  }
   if (mode != "baseline" && mode != "improvement1" &&
       mode != "improvement3" && mode != "improvement4") {
-    std::cerr << "Mode must be 'baseline', 'improvement1', 'improvement3', or 'improvement4'\n";
+    std::cerr << "Mode must be 'baseline', 'improvement1', 'improvement3', 'improvement4', or 'tpckc'\n";
     return 1;
   }
   const VehicleParameters vehicle;
@@ -504,7 +629,8 @@ int main(int argc, char** argv) {
           }
         }
       } else metrics.message = coarse.message;
-      WriteTrajectoryCsv(output / ("Case" + std::to_string(id) + ".csv"), coarse, optimized, corridors);
+      WriteTrajectoryCsv(output / ("Case" + std::to_string(id) + ".csv"), coarse,
+                         optimized.trajectory, corridors);
       WriteSvg(output / ("Case" + std::to_string(id) + ".svg"), id, c, coarse, optimized, corridors, vehicle);
     } catch (const std::exception& e) {
       metrics.message = e.what();
