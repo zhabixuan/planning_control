@@ -1,0 +1,15 @@
+#pragma once
+
+#include "planning_control/h_obca/trajectory_optimizer.hpp"
+
+namespace planning_control::h_obca::detail {
+
+Trajectory BuildWarmStart(const PlanResult& guide, const TrajectoryPoint& start,
+                          const TrajectoryPoint& goal, const VehicleParameters& vehicle,
+                          const TrajectoryOptimizerConfig& config);
+
+OptimizationResult SolveObca(const Scene& scene, const Trajectory& warm,
+                             const TrajectoryPoint& start, const VehicleParameters& vehicle,
+                             const TrajectoryOptimizerConfig& config);
+
+}  // namespace planning_control::h_obca::detail

@@ -1,0 +1,263 @@
+#include "planning_control/h_obca/hybrid_a_star.hpp"
+
+#include "../../src/validation.hpp"
+#include "reeds_shepp.hpp"
+
+#include <cstdint>
+#include <numeric>
+#include <queue>
+#include <unordered_map>
+#include <utility>
+
+namespace planning_control::h_obca {
+namespace {
+
+using detail::Advance;
+constexpr double kTolerance = 1e-8;
+using Cell = std::uint64_t;
+using NodeId = std::size_t;
+constexpr NodeId kNoParent = std::numeric_limits<NodeId>::max();
+using Queue = std::priority_queue<std::pair<double, NodeId>,
+                                  std::vector<std::pair<double, NodeId>>,
+                                  std::greater<>>;
+
+struct Grid {
+  AxisAlignedBox bounds;
+  double resolution;
+  int width, height, headings;
+
+  int xIndex(double x) const { return std::lround((x - bounds.xmin) / resolution); }
+  int yIndex(double y) const { return std::lround((y - bounds.ymin) / resolution); }
+  NodeId xyIndex(int x, int y) const { return static_cast<NodeId>(y) * width + x; }
+
+  Cell cell(const Pose2d& p) const {
+    const double yaw = std::remainder(p.theta, 2.0 * kPi);
+    const auto bin = std::lround(yaw * headings / (2.0 * kPi)) + headings;
+    return static_cast<Cell>(xyIndex(xIndex(p.x), yIndex(p.y))) * headings + bin % headings;
+  }
+};
+
+struct Node {
+  Pose2d pose;
+  NodeId parent;
+  double steering;
+  double cost;
+  int direction;
+};
+
+struct Samples {
+  std::vector<Pose2d> poses;
+  std::vector<int> directions;
+};
+
+double EdgeCost(const HybridAStarConfig& config, double length, double steering, int direction,
+                double previous_steering, int previous_direction) {
+  return length * (direction > 0 ? 1.0 : config.reverse_cost) +
+         (direction != previous_direction ? config.switchback_cost : 0.0) +
+         config.steering_cost * std::abs(steering) +
+         config.steering_change_cost * std::abs(steering - previous_steering);
+}
+
+std::vector<double> DistancePolicy(const Scene& scene, const Grid& grid, const Pose2d& goal,
+                                   double inflation) {
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  const NodeId cells = static_cast<NodeId>(grid.width) * grid.height;
+  std::vector<double> costs(cells, inf);
+  std::vector<bool> blocked(cells);
+  for (int y = 0; y < grid.height; ++y) {
+    for (int x = 0; x < grid.width; ++x) {
+      const Point p(grid.bounds.xmin + x * grid.resolution, grid.bounds.ymin + y * grid.resolution);
+      blocked[grid.xyIndex(x, y)] =
+          std::any_of(scene.obstacles().begin(), scene.obstacles().end(), [&](const auto& obstacle) {
+            return obstacle.distanceTo(p) < inflation;
+          });
+    }
+  }
+  const auto target = grid.xyIndex(grid.xIndex(goal.x), grid.yIndex(goal.y));
+  Queue queue;
+  costs[target] = 0.0;
+  queue.emplace(0.0, target);
+  while (!queue.empty()) {
+    const auto [cost, id] = queue.top();
+    queue.pop();
+    if (cost > costs[id]) continue;
+    const int x = id % grid.width, y = id / grid.width;
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        const int nx = x + dx, ny = y + dy;
+        if ((dx == 0 && dy == 0) || nx < 0 || nx >= grid.width || ny < 0 || ny >= grid.height)
+          continue;
+        const auto next = grid.xyIndex(nx, ny);
+        const double distance = cost + grid.resolution * (dx && dy ? std::sqrt(2.0) : 1.0);
+        if (blocked[next] || distance >= costs[next]) continue;
+        costs[next] = distance;
+        queue.emplace(distance, next);
+      }
+    }
+  }
+  return costs;
+}
+
+bool SampleArc(const Scene& scene, const VehicleParameters& vehicle, double resolution, Pose2d from,
+               double length, double curvature, Samples& out) {
+  const int direction = length < 0.0 ? -1 : 1;
+  const double distance = std::abs(length);
+  for (double d = resolution; d < distance - kTolerance; d += resolution) {
+    const Pose2d next = Advance(from, direction * d, curvature);
+    if (!scene.bounds().contains(next.x, next.y) || scene.overlapsVehicle(next, vehicle)) return false;
+    out.poses.push_back(next);
+    out.directions.push_back(direction);
+  }
+  const Pose2d end = Advance(from, length, curvature);
+  if (!scene.bounds().contains(end.x, end.y) || scene.overlapsVehicle(end, vehicle)) return false;
+  out.poses.push_back(end);
+  out.directions.push_back(direction);
+  return true;
+}
+
+bool AnalyticExpansion(const Scene& scene, const VehicleParameters& vehicle,
+                       const HybridAStarConfig& config, const Node& from, const Pose2d& goal,
+                       double curvature, Samples& shot, double& cost) {
+  auto paths = detail::ReedsSheppPaths(from.pose, goal, curvature);
+  const auto length = [](const detail::ReedsSheppPath& path) {
+    return std::accumulate(path.lengths.begin(), path.lengths.end(), 0.0,
+                           [](double sum, double distance) { return sum + std::abs(distance); });
+  };
+  std::stable_sort(paths.begin(), paths.end(), [&](const auto& a, const auto& b) {
+    return length(a) < length(b);
+  });
+  for (const auto& path : paths) {
+    shot.poses.clear();
+    shot.directions.clear();
+    Pose2d pose = from.pose;
+    double steering = from.steering;
+    int direction = from.direction;
+    cost = from.cost;
+    bool valid = true;
+    for (std::size_t i = 0; i < path.lengths.size(); ++i) {
+      const double arc = path.lengths[i];
+      if (std::abs(arc) <= kTolerance) continue;
+      if (!SampleArc(scene, vehicle, config.motion_resolution, pose, arc,
+                     path.turns[i] * curvature, shot)) {
+        valid = false;
+        break;
+      }
+      const double next_steer = path.turns[i] * vehicle.max_steering;
+      const int next_direction = arc > 0.0 ? 1 : -1;
+      cost += EdgeCost(config, std::abs(arc), next_steer, next_direction, steering, direction);
+      pose = shot.poses.back();
+      steering = next_steer;
+      direction = next_direction;
+    }
+    if (!valid || std::hypot(pose.x - goal.x, pose.y - goal.y) > 1e-6 ||
+        std::abs(std::remainder(pose.theta - goal.theta, 2.0 * kPi)) > 1e-6)
+      continue;
+    if (!shot.poses.empty())
+      shot.poses.back() = {goal.x, goal.y,
+                          pose.theta + std::remainder(goal.theta - pose.theta, 2.0 * kPi)};
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+HybridAStar::HybridAStar(VehicleParameters vehicle, HybridAStarConfig config)
+    : vehicle_(vehicle), config_(config) {
+  detail::ValidateVehicle(vehicle_);
+  if (!detail::Positive(config_.xy_resolution) || !detail::Positive(config_.heading_resolution) ||
+      !detail::Positive(config_.motion_resolution) || config_.motion_resolution > config_.xy_resolution ||
+      config_.steering_samples < 3 || config_.steering_samples % 2 == 0 ||
+      !detail::Positive(config_.reverse_cost) || !detail::Nonnegative(config_.switchback_cost) ||
+      !detail::Nonnegative(config_.steering_cost) || !detail::Nonnegative(config_.steering_change_cost) ||
+      config_.max_expansions == 0)
+    throw std::invalid_argument("Invalid H-OBCA Hybrid A* configuration");
+}
+
+PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose2d& goal) const {
+  PlanResult result;
+  const auto& bounds = scene.bounds();
+  if (!detail::FinitePose(start) || !detail::FinitePose(goal) ||
+      !bounds.contains(start.x, start.y) || !bounds.contains(goal.x, goal.y) ||
+      scene.overlapsVehicle(start, vehicle_) || scene.overlapsVehicle(goal, vehicle_)) {
+    result.message = "Start or goal lies outside the search window or in collision";
+    return result;
+  }
+
+  const double width = std::round((bounds.xmax - bounds.xmin) / config_.xy_resolution) + 1.0;
+  const double height = std::round((bounds.ymax - bounds.ymin) / config_.xy_resolution) + 1.0;
+  const double headings = std::max(1.0, std::round(2.0 * kPi / config_.heading_resolution));
+  if (width * height > 1e7 || headings > std::numeric_limits<int>::max()) {
+    result.message = "Hybrid A* search grid exceeds the supported size";
+    return result;
+  }
+  const Grid grid{bounds, config_.xy_resolution, static_cast<int>(width),
+                  static_cast<int>(height), static_cast<int>(headings)};
+  // Reverse Dijkstra computes the same 2-D shortest-path heuristic for every cell.
+  const auto policy = DistancePolicy(scene, grid, goal, vehicle_.width / 2.0);
+  const auto heuristic = [&](const Pose2d& pose) {
+    const double distance = policy[grid.xyIndex(grid.xIndex(pose.x), grid.yIndex(pose.y))];
+    return std::isfinite(distance) ? distance : std::hypot(pose.x - goal.x, pose.y - goal.y);
+  };
+  const double curvature = std::tan(vehicle_.max_steering) / vehicle_.wheelbase;
+  const Pose2d origin{start.x, start.y, std::remainder(start.theta, 2.0 * kPi)};
+  const Pose2d target{goal.x, goal.y, std::remainder(goal.theta, 2.0 * kPi)};
+  std::vector<Node> nodes{{origin, kNoParent, 0.0, 0.0, 1}};
+  std::unordered_map<Cell, NodeId> best{{grid.cell(origin), 0}};
+  Queue queue;
+  queue.emplace(heuristic(origin), 0);
+  Samples shot, primitive;
+  while (!queue.empty() && result.expanded_nodes < config_.max_expansions) {
+    const NodeId id = queue.top().second;
+    queue.pop();
+    const Node current = nodes[id];
+    if (best.at(grid.cell(current.pose)) != id) continue;
+    ++result.expanded_nodes;
+    if (AnalyticExpansion(scene, vehicle_, config_, current, target, curvature, shot, result.cost)) {
+      std::vector<NodeId> chain;
+      for (NodeId i = id; i != kNoParent; i = nodes[i].parent) chain.push_back(i);
+      Samples path{{origin}, {1}};
+      for (auto i = chain.rbegin() + 1; i != chain.rend(); ++i) {
+        const Node& node = nodes[*i];
+        SampleArc(scene, vehicle_, config_.motion_resolution, nodes[node.parent].pose,
+                  node.direction * config_.xy_resolution,
+                  std::tan(node.steering) / vehicle_.wheelbase, path);
+      }
+      path.poses.insert(path.poses.end(), shot.poses.begin(), shot.poses.end());
+      path.directions.insert(path.directions.end(), shot.directions.begin(), shot.directions.end());
+      if (path.poses.size() > 1) path.directions.front() = path.directions[1];
+      result.path = std::move(path.poses);
+      result.directions = std::move(path.directions);
+      result.success = true;
+      result.message = "Hybrid A* found a collision-free sampled path";
+      return result;
+    }
+    for (int direction : {1, -1}) {
+      const int half = config_.steering_samples / 2;
+      for (int i = -half; i <= half; ++i) {
+        const double steering = vehicle_.max_steering * i / half;
+        const double cost = current.cost + EdgeCost(config_, config_.xy_resolution, steering,
+                                                    direction, current.steering, current.direction);
+        primitive.poses.clear();
+        primitive.directions.clear();
+        if (!SampleArc(scene, vehicle_, config_.motion_resolution, current.pose,
+                       direction * config_.xy_resolution, std::tan(steering) / vehicle_.wheelbase,
+                       primitive))
+          continue;
+        const Pose2d next = primitive.poses.back();
+        const Cell cell = grid.cell(next);
+        const auto entry = best.find(cell);
+        if (entry != best.end() && nodes[entry->second].cost <= cost) continue;
+        best[cell] = nodes.size();
+        queue.emplace(cost + heuristic(next), nodes.size());
+        nodes.push_back({next, id, steering, cost, direction});
+      }
+    }
+  }
+  result.cost = 0.0;
+  result.message = queue.empty() ? "Hybrid A* exhausted the search space"
+                                 : "Hybrid A* reached its expansion limit";
+  return result;
+}
+
+}  // namespace planning_control::h_obca
