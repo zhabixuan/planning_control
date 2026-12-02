@@ -1,0 +1,49 @@
+# H-OBCA
+
+C++17 parking implementation of *Autonomous Parking Using Optimization-Based Collision Avoidance* (CDC 2018) and *Optimization-Based Collision Avoidance* (TCST 2021). Link the `planning_control` CMake target and include `planning_control/h_obca/parking_planner.hpp`.
+
+## Paper configurations
+
+| Configuration | Dynamics and time cost | Collision constraints |
+| --- | --- | --- |
+| `TrajectoryOptimizerConfig::Cdc2018(maneuver)` | Explicit midpoint RK2, `time_weight * step`, acceleration limited to ±0.4 m/s² | Signed-distance certificate in (7), with unit normal and strict separation |
+| `TrajectoryOptimizerConfig::Tcst2021(maneuver)` | Forward Euler, `time_weight * final_time` from (20), acceleration limited to ±1.0 m/s² | Distance certificate in (15), with normal norm at most one and strict separation |
+| `TrajectoryOptimizerConfig::Tcst2021(maneuver, CollisionFormulation::MinimumPenetration)` | Same Euler dynamics and time cost, plus the linear sum of penetration slacks | Signed-distance certificate in (18), with a unit normal and one nonnegative slack per obstacle per interval start |
+
+Use `ParkingPlanner::ForPaper(config)` to pair the optimizer configuration with the corresponding vehicle limits. A default-constructed `ParkingPlanner` uses CDC reverse parking settings. The search uses a 0.3 m position grid, 5° heading bins, five steering commands per gear, and 0.1 m motion and obstacle boundary samples. Each default search primitive advances 0.4 m, following the sample implementation. Set `HybridAStarConfig::sample_obstacle_boundaries = false` to use rectangle clipping at each sampled pose. `Scene` accepts an optional separate search window in addition to the optimizer's rear-axle position bounds.
+
+Hybrid A* tries the canonical Reeds–Shepp candidates at each expanded node. Its guide supplies the horizon and pose, velocity, and control seeds. The fixed-pose dual warm start maximizes signed separation over support directions. The optimizer uses one shared sampling time and enforces the dual constraints at each interval start. The hard modes also check the fixed goal geometrically. Set `time_variation = 0` to fix the sampling time.
+
+IPOPT accepts closed bounds. The strict inequalities in (7), (15), and (18) are represented with a residual lower bound of `10 * tolerance` (10 µm at the default tolerance), including after adding slack in (18). `minimum_clearance` defaults to zero and can request a larger hard clearance. For the minimum-penetration mode, `success` reports whether the soft optimization was solved. Use `collision_free_at_knots` and `total_penetration_slack` to assess the solution. `TrajectoryOptimizer::optimize` also accepts a caller-supplied guide that intersects obstacles in this mode.
+
+The CDC paper specifies nominal steps of 0.6 s (reverse) and 0.9 s (parallel), with ±20% variation. The TCST preset uses these values from the authors' [OBCA parking example](https://github.com/XiaojingGeorgeZhang/OBCA/blob/master/AutonomousParking/main.jl). Both presets use time weight 1 as a configurable choice. The TCST preset takes its input and rate matrices from the paper's reported driveability metric and uses a configurable penetration weight of 100. CDC control weights and the warm-start settings are implementation choices based on the [H-OBCA example](../../H-OBCA-master/ParkingSignedDist.jl) and [its driver](../../H-OBCA-master/main.jl).
+
+```cpp
+#include "planning_control/h_obca/parking_planner.hpp"
+
+namespace pc = planning_control;
+namespace obca = pc::h_obca;
+
+std::vector<obca::ConvexObstacle> obstacles{
+    obca::ConvexObstacle({{{1, 0}, -1.3}, {{0, 1}, 5.0}}),
+    obca::ConvexObstacle({{{-1, 0}, -1.3}, {{0, 1}, 5.0}}),
+    obca::ConvexObstacle({{{0, -1}, -11.0}}),
+};
+const obca::Scene scene({-15, 15, -1, 10}, obstacles);
+const pc::TrajectoryPoint start{-6, 9.5, 0};
+const pc::TrajectoryPoint goal{0, 1.3, pc::kPi / 2};
+const auto config = obca::TrajectoryOptimizerConfig::Cdc2018(obca::ParkingManeuver::Reverse);
+const auto plan = obca::ParkingPlanner::ForPaper(config).plan(scene, start, goal);
+// plan.coarse is the Hybrid A* result. plan.optimized contains the timed trajectory.
+```
+
+Provide obstacles as convex polygons or intersections of half-planes of the form `normal.dot(p) <= offset`. Represent nonconvex obstacles as a union of convex pieces. Positions are in metres and headings are in radians. The optimized state is `(x, y, heading, speed)`. The steering and acceleration stored at knot `k` apply on the next interval. Collision constraints apply at the optimization knots.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target hobca_tests -j
+ctest --test-dir build -R hobca_tests --output-on-failure
+./build/hobca_tests --paper-grid
+```
+
+The last command exercises 57 start poses per layout for CDC 2018, and 84 per layout for each of the TCST 2021 formulations. The obstacle faces and terminal poses follow the authors' example coordinates. For parallel parking both examples use rear-axle goal `(-1.35, 4, 0, 0)`, also given in the CDC paper. TCST §V-D describes a goal at `X = 0`. With the example's parallel slot and rear-axle convention that coordinate would put the vehicle across the right wall at the goal heading and depth.
