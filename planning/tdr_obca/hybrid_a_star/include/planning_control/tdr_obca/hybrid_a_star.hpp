@@ -18,9 +18,10 @@ struct HybridAStarConfig {
 
 class HybridAStar {
  public:
-  HybridAStar(VehicleParameters vehicle = PaperVehicle(), HybridAStarConfig config = {});
+  HybridAStar(VehicleParameters vehicle = WithTpcapCompetitionLimits(PaperVehicle()), HybridAStarConfig config = {});
   // directions[k] describes the motion from path[k-1] to path[k] for k > 0.
-  PlanResult plan(const Scene& scene, const Pose2d& start, const Pose2d& goal) const;
+  PlanResult plan(const Scene& scene, const Pose2d& start, const Pose2d& goal,
+                  PlanningClock::time_point deadline = PlanningClock::time_point::max()) const;
 
  private:
   VehicleParameters vehicle_;

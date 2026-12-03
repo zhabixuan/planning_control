@@ -51,6 +51,33 @@ target_link_libraries(planning_control PUBLIC
   Eigen3::Eigen PkgConfig::IPOPT PkgConfig::OMPL adolc)
 target_compile_options(planning_control PRIVATE -Wall -Wextra -Wpedantic)
 
+add_library(planning_self_h_obca
+  planning/self_h_obca/src/scene.cpp
+  planning/self_h_obca/hybrid_a_star/src/hybrid_a_star.cpp
+  planning/self_h_obca/hybrid_a_star/src/reeds_shepp.cpp
+  planning/self_h_obca/trajectory_smooth/src/dual_certificate.cpp
+  planning/self_h_obca/trajectory_smooth/src/warm_start.cpp
+  planning/self_h_obca/trajectory_smooth/src/obca_problem.cpp
+  planning/self_h_obca/trajectory_smooth/src/trajectory_optimizer.cpp)
+target_include_directories(planning_self_h_obca PUBLIC
+  include
+  planning/self_h_obca/include
+  planning/self_h_obca/hybrid_a_star/include
+  planning/self_h_obca/trajectory_smooth/include)
+target_link_libraries(planning_self_h_obca PUBLIC Eigen3::Eigen PkgConfig::IPOPT)
+target_compile_options(planning_self_h_obca PRIVATE -Wall -Wextra -Wpedantic)
+
+add_library(planning_liom
+  planning/liom/hybrid_a_star/src/hybrid_a_star.cpp
+  planning/liom/trajectory_smooth/src/trajectory_optimizer.cpp)
+target_include_directories(planning_liom PUBLIC
+  include
+  planning/liom/include
+  planning/liom/hybrid_a_star/include
+  planning/liom/trajectory_smooth/include)
+target_link_libraries(planning_liom PUBLIC PkgConfig::IPOPT PkgConfig::OMPL adolc)
+target_compile_options(planning_liom PRIVATE -Wall -Wextra -Wpedantic)
+
 add_executable(parking_planner_demo examples/parking_planner_demo.cpp)
 target_link_libraries(parking_planner_demo PRIVATE planning_control)
 
@@ -78,4 +105,11 @@ if(BUILD_TESTING)
   add_executable(tdr_obca_tests tests/tdr_obca_tests.cpp)
   target_link_libraries(tdr_obca_tests PRIVATE planning_control)
   add_test(NAME tdr_obca_tests COMMAND tdr_obca_tests)
+
+  add_executable(tpcap_planner_defaults_tests tests/tpcap_planner_defaults_tests.cpp)
+  target_link_libraries(tpcap_planner_defaults_tests PRIVATE
+    planning_control planning_liom planning_self_h_obca)
+  add_test(NAME tpcap_planner_defaults_tests COMMAND tpcap_planner_defaults_tests)
+  set_tests_properties(tpcap_planner_defaults_tests PROPERTIES
+    ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1" TIMEOUT 25)
 endif()

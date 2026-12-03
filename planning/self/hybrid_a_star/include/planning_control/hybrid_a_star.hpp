@@ -30,10 +30,11 @@ struct HybridAStarConfig {
 
 class HybridAStar {
  public:
-  HybridAStar(const OccupancyGrid& map, VehicleParameters vehicle = {},
+  HybridAStar(const OccupancyGrid& map, VehicleParameters vehicle = WithTpcapCompetitionLimits(),
               HybridAStarConfig config = {});
 
-  PlanResult plan(const Pose2d& start, const Pose2d& goal) const;
+  PlanResult plan(const Pose2d& start, const Pose2d& goal,
+                  PlanningClock::time_point deadline = PlanningClock::time_point::max()) const;
 
  private:
   const OccupancyGrid& map_;

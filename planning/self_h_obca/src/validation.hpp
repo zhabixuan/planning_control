@@ -2,7 +2,7 @@
 
 #include "planning_control/types.hpp"
 
-namespace planning_control::h_obca::detail {
+namespace planning_control::self_h_obca::detail {
 
 inline bool FinitePose(const Pose2d& p) {
   return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.theta);
@@ -20,4 +20,4 @@ inline void ValidateVehicle(const VehicleParameters& vehicle) {
     throw std::invalid_argument("Invalid H-OBCA vehicle parameters");
 }
 
-}  // namespace planning_control::h_obca::detail
+}  // namespace planning_control::self_h_obca::detail

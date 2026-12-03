@@ -17,11 +17,13 @@ class ParkingPlanner {
       : search_(vehicle, search), optimizer_(vehicle, optimization) {}
 
   ParkingPlan plan(const Scene& scene, const TrajectoryPoint& start,
-                   const TrajectoryPoint& goal) const {
+                   const TrajectoryPoint& goal,
+                   PlanningClock::time_point deadline = PlanningClock::time_point::max()) const {
+    deadline = CapPlanningDeadline(deadline);
     ParkingPlan result;
-    result.coarse = search_.plan(scene, start.pose(), goal.pose());
+    result.coarse = search_.plan(scene, start.pose(), goal.pose(), deadline);
     if (result.coarse.success)
-      result.optimized = optimizer_.optimize(scene, result.coarse, start, goal);
+      result.optimized = optimizer_.optimize(scene, result.coarse, start, goal, deadline);
     else
       result.optimized.message = result.coarse.message;
     return result;

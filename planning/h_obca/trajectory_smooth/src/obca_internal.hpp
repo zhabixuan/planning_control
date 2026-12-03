@@ -10,6 +10,7 @@ Trajectory BuildWarmStart(const PlanResult& guide, const TrajectoryPoint& start,
 
 OptimizationResult SolveObca(const Scene& scene, const Trajectory& warm,
                              const TrajectoryPoint& start, const VehicleParameters& vehicle,
-                             const TrajectoryOptimizerConfig& config);
+                             const TrajectoryOptimizerConfig& config,
+                             PlanningClock::time_point deadline);
 
 }  // namespace planning_control::h_obca::detail

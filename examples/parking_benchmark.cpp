@@ -429,14 +429,15 @@ int RunTpckc(const fs::path& input, const fs::path& output, int selected_case) {
         for (const auto& p : obstacle.vertices) polygon.push_back({p.x, p.y});
       }
       const tpckc::Scene scene({c.xmin, c.xmax, c.ymin, c.ymax}, obstacles);
+      const auto deadline = planning_control::CapPlanningDeadline();
       {
         const StageTimer timer{search_ms};
-        coarse = search.plan(scene, c.start, c.goal);
+        coarse = search.plan(scene, c.start, c.goal, deadline);
       }
       if (coarse.success) {
         const StageTimer timer{optimization_ms};
         result = optimizer.optimize(scene, coarse, {c.start.x, c.start.y, c.start.theta},
-                                    {c.goal.x, c.goal.y, c.goal.theta});
+                                    {c.goal.x, c.goal.y, c.goal.theta}, deadline);
       } else {
         result.message = coarse.message;
       }
@@ -522,7 +523,7 @@ int main(int argc, char** argv) {
     std::cerr << "Mode must be 'baseline', 'improvement1', 'improvement3', 'improvement4', or 'tpckc'\n";
     return 1;
   }
-  const VehicleParameters vehicle;
+  const auto vehicle = planning_control::WithTpcapCompetitionLimits();
   HybridAStarConfig search;
   search.xy_resolution = 0.2;
   search.max_expansions = 350000;
@@ -569,7 +570,8 @@ int main(int argc, char** argv) {
       OccupancyGrid map = Rasterize(c, search.xy_resolution);
       HybridAStar planner(map, vehicle, search);
       const auto coarse_begin = std::chrono::steady_clock::now();
-      coarse = planner.plan(c.start, c.goal);
+      const auto deadline = planning_control::CapPlanningDeadline();
+      coarse = planner.plan(c.start, c.goal, deadline);
       metrics.coarse_ms = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - coarse_begin).count();
       metrics.coarse_success = coarse.success; metrics.expanded = coarse.expanded_nodes;
@@ -581,7 +583,7 @@ int main(int argc, char** argv) {
         goal.x = c.goal.x; goal.y = c.goal.y; goal.theta = c.goal.theta;
         TrajectoryOptimizer optimizer(map, vehicle, optimization);
         const auto optimization_begin = std::chrono::steady_clock::now();
-        optimized = optimizer.optimize(coarse, start, goal);
+        optimized = optimizer.optimize(coarse, start, goal, deadline);
         metrics.optimization_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - optimization_begin).count();
         metrics.optimization_success = optimized.success; metrics.converged = optimized.converged;

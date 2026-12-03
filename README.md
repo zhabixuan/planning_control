@@ -22,13 +22,18 @@ dependency).
 - [`planning/tdr_obca`](planning/tdr_obca/README.md) implements He et al.'s
   TDR-OBCA free-space planner (ACC 2021) with Hybrid A*, temporal and dual
   warm starts, and fixed-step nonlinear trajectory optimization.
+- [`planning/h_obca`](planning/h_obca/README.md) and
+  [`planning/self_h_obca`](planning/self_h_obca/README.md) provide separate
+  H-OBCA planners. The latter links through `planning_self_h_obca`.
+- `planning/liom` provides the independent LIOM implementation. Link
+  `planning_liom` and include `planning_control/liom/parking_planner.hpp`.
 - `control`: artificial-reference terminal-free nonlinear MPC from
   *Artificial Reference-Based Terminal-Free NMPC for Autonomous Parking Among
   Irregularly Placed Vehicles* (IEEE T-ASE 2026). It jointly optimizes actual
   and artificial trajectories and enforces the paper's dual-form explicit
   vehicle-to-obstacle distance constraints.
 
-The default vehicle and optimization parameters reproduce Table I: 50 finite
+The default discretization and optimization parameters follow Table I: 50 finite
 elements, `Delta s=0.1 m`, `L_limit=10 m`, `w=1e-2`, `w_penalty=1e9`,
 `epsilon_tol=1e-6`, and `iter_max=10`.
 
@@ -45,6 +50,19 @@ iteration reintroduces a swept collision; this fallback remains non-converged
 unless it independently satisfies the original infeasibility tolerance.
 Multi-seed search and the
 penalty-schedule changes remain disabled.
+
+## TPCAP planning defaults
+
+All six planners default to the TPCAP competition motion limits. Forward and
+reverse speeds are bounded at 2.5 m/s, acceleration at ±1.0 m/s², front steering
+at ±0.75 rad, and steering rate at ±0.50 rad/s. The limits use each planner's
+existing vehicle geometry. Pass `WithTpcapCompetitionLimits()` explicitly to
+use the TPCAP benchmark vehicle geometry as well.
+
+Each planning call shares a 15 s wall-clock budget across search and optimization,
+including the TDR-OBCA temporal QP and subsequent solver stages. Callers may pass
+an earlier `PlanningClock::time_point`. Explicitly supplied vehicle and optimizer
+parameters remain available for reproducing paper configurations.
 
 ## Build and run
 

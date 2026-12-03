@@ -23,6 +23,12 @@ bool SamePose(Pose2d a, Pose2d b) {
 
 Eigen::Vector4d State(const TrajectoryPoint& p) { return {p.x, p.y, p.theta, p.v}; }
 
+tdr::TrajectoryOptimizerConfig PaperOptimizerConfig() {
+  tdr::TrajectoryOptimizerConfig config;
+  config.reverse_speed_limit = 1.0;
+  return config;
+}
+
 void CheckTrajectory(const tdr::Scene& scene, const tdr::OptimizationResult& result,
                      const TrajectoryPoint& start, const TrajectoryPoint& goal,
                      const tdr::TrajectoryOptimizerConfig& config) {
@@ -140,13 +146,14 @@ void TestDualQP() {
 void TestTemporalQP() {
   const auto vehicle = tdr::PaperVehicle();
   const TrajectoryPoint start{0, 0, 0}, goal{1, 0, 0};
-  const tdr::TrajectoryOptimizerConfig config;
+  const auto config = PaperOptimizerConfig();
   planning_control::PlanResult guide;
   guide.success = true;
   guide.path = {{0, 0, 0}, {2, 0, 0}, {1, 0, 0}};
   guide.directions = {1, 1, -1};
   std::string error;
-  const auto warm = tdr::detail::BuildWarmStart(guide, start, goal, vehicle, config, error);
+  const auto warm = tdr::detail::BuildWarmStart(guide, start, goal, vehicle, config, error,
+                                              planning_control::CapPlanningDeadline());
   const std::size_t cusp = 9;
   const double h = config.time_step;
   Require(warm.size() == 16 && SamePose(warm[cusp].pose(), guide.path[1]) &&
@@ -169,7 +176,7 @@ void TestTemporalQP() {
 
 void TestSoftTerminal() {
   const auto vehicle = tdr::PaperVehicle();
-  tdr::TrajectoryOptimizerConfig config;
+  auto config = PaperOptimizerConfig();
   config.terminal_weight = 0.25;
   const tdr::Scene road({-10, 10, -10, 10}, {});
   const TrajectoryPoint start{0, 0, 2.0 * kPi, 0.0, 0.02, -0.1}, goal{-3.0, 0, 0};
@@ -183,8 +190,8 @@ void TestSoftTerminal() {
 
 double CheckParking(const tdr::Scene& scene, const TrajectoryPoint& start,
                   const TrajectoryPoint& goal, bool needs_search) {
-  const tdr::TrajectoryOptimizerConfig config;
-  const auto plan = tdr::ParkingPlanner().plan(scene, start, goal);
+  const auto config = PaperOptimizerConfig();
+  const auto plan = tdr::ParkingPlanner(tdr::PaperVehicle(), {}, config).plan(scene, start, goal);
   Require(plan.coarse.success, plan.coarse.message);
   if (needs_search)
     Require(plan.coarse.expanded_nodes > 1, "The parking fixture must exercise the SE(2) lattice");
@@ -243,12 +250,14 @@ void TestPaperGrid() {
 void TestStationaryAndCollision() {
   const tdr::Scene road({-10, 10, -10, 10}, {tdr::ConvexObstacle({{{0, 1}, -1.5}})});
   const TrajectoryPoint parked{0, 0, 0};
-  const auto plan = tdr::ParkingPlanner().plan(road, parked, parked);
+  const auto vehicle = tdr::PaperVehicle();
+  const auto config = PaperOptimizerConfig();
+  const auto plan = tdr::ParkingPlanner(vehicle, {}, config).plan(road, parked, parked);
   Require(plan.coarse.success && plan.coarse.path.size() == 1,
           "An identical start and goal needs no search motion");
-  CheckTrajectory(road, plan.optimized, parked, parked, {});
+  CheckTrajectory(road, plan.optimized, parked, parked, config);
   const tdr::Scene curb({-10, 10, -10, 10}, {tdr::ConvexObstacle({{{0, 1}, -0.75}})});
-  const auto collision = tdr::TrajectoryOptimizer().optimize(curb, plan.coarse, parked, parked);
+  const auto collision = tdr::TrajectoryOptimizer(vehicle, config).optimize(curb, plan.coarse, parked, parked);
   Require(!collision.success && collision.trajectory.empty(),
           "TDR-OBCA accepted a colliding initial pose");
 }

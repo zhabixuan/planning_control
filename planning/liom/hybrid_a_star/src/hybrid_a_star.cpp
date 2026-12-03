@@ -1,4 +1,4 @@
-#include "planning_control/hybrid_a_star.hpp"
+#include "planning_control/liom/hybrid_a_star.hpp"
 
 #include <ompl/base/ScopedState.h>
 #include <ompl/base/spaces/ReedsSheppStateSpace.h>
@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-namespace planning_control {
+namespace planning_control::liom {
 namespace {
 
 struct Key {
@@ -134,7 +134,7 @@ void AppendPrimitivePath(const std::vector<std::shared_ptr<Node>>& chain,
 
 std::vector<double> BuildHolonomicHeuristic(const OccupancyGrid& map,
                                             const Pose2d& goal,
-                                            double inflation) {
+                                            double inflation, PlanningClock::time_point deadline) {
   const int w = static_cast<int>(map.width()), h = static_cast<int>(map.height());
   std::vector<double> cost(static_cast<std::size_t>(w * h), kInfinity);
   int gx = 0, gy = 0;
@@ -145,7 +145,7 @@ std::vector<double> BuildHolonomicHeuristic(const OccupancyGrid& map,
   open.emplace(0.0, gy * w + gx);
   constexpr int dx[8] = {1, 1, 0, -1, -1, -1, 0, 1};
   constexpr int dy[8] = {0, 1, 1, 1, 0, -1, -1, -1};
-  while (!open.empty()) {
+  while (!open.empty() && PlanningClock::now() < deadline) {
     const auto [c, index] = open.top(); open.pop();
     if (c != cost[static_cast<std::size_t>(index)]) continue;
     const int x = index % w, y = index / w;
@@ -175,8 +175,14 @@ HybridAStar::HybridAStar(const OccupancyGrid& map, VehicleParameters vehicle,
                          HybridAStarConfig config)
     : map_(map), vehicle_(vehicle), config_(config) {}
 
-PlanResult HybridAStar::plan(const Pose2d& start, const Pose2d& goal) const {
+PlanResult HybridAStar::plan(const Pose2d& start, const Pose2d& goal,
+                             PlanningClock::time_point deadline) const {
+  deadline = CapPlanningDeadline(deadline);
   PlanResult result;
+  if (PlanningClock::now() >= deadline) {
+    result.message = "Hybrid A* deadline reached";
+    return result;
+  }
   const auto collides = [&](const Pose2d& p) {
     return config_.use_two_disc_collision
         ? map_.vehicleCollision(p, vehicle_)
@@ -189,7 +195,7 @@ PlanResult HybridAStar::plan(const Pose2d& start, const Pose2d& goal) const {
   // The non-holonomic collision check is applied to every primitive.  The 2-D
   // heuristic itself follows the reference implementation and uses only the
   // obstacle grid, preserving reachability through parking-width passages.
-  const auto h2d = BuildHolonomicHeuristic(map_, goal, 0.0);
+  const auto h2d = BuildHolonomicHeuristic(map_, goal, 0.0, deadline);
   auto heuristic = [&](const Pose2d& p) {
     int ix = 0, iy = 0;
     if (!map_.worldToGrid(p.x, p.y, &ix, &iy)) return kInfinity;
@@ -213,7 +219,8 @@ PlanResult HybridAStar::plan(const Pose2d& start, const Pose2d& goal) const {
   std::vector<Pose2d> shot;
   const int samples = std::max(3, config_.steering_samples);
 
-  while (!open.empty() && result.expanded_nodes < config_.max_expansions) {
+  while (!open.empty() && result.expanded_nodes < config_.max_expansions &&
+         PlanningClock::now() < deadline) {
     auto current = open.top().node; open.pop();
     if (current->closed) continue;
     current->closed = true;
@@ -260,7 +267,8 @@ PlanResult HybridAStar::plan(const Pose2d& start, const Pose2d& goal) const {
   }
 
   if (!terminal) {
-    result.message = "Hybrid A* exhausted its search budget";
+    result.message = PlanningClock::now() >= deadline ? "Hybrid A* deadline reached"
+                                                      : "Hybrid A* exhausted its search budget";
     return result;
   }
   AppendPrimitivePath(NodeChain(terminal), vehicle_, config_, &result.path, &result.directions);
@@ -270,10 +278,16 @@ PlanResult HybridAStar::plan(const Pose2d& start, const Pose2d& goal) const {
     result.directions.push_back(DirectionFromMotion(previous, p) >= 0.0 ? 1 : -1);
     previous = p;
   }
+  if (PlanningClock::now() >= deadline) {
+    result.path.clear();
+    result.directions.clear();
+    result.message = "Hybrid A* deadline reached";
+    return result;
+  }
   result.success = true;
   result.cost = terminal->g;
   result.message = "Hybrid A* path";
   return result;
 }
 
-}  // namespace planning_control
+}  // namespace planning_control::liom

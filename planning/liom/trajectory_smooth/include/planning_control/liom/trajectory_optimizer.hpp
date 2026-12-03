@@ -1,11 +1,11 @@
 #pragma once
 
-#include "planning_control/hybrid_a_star.hpp"
+#include "planning_control/liom/hybrid_a_star.hpp"
 
 #include <array>
 #include <vector>
 
-namespace planning_control {
+namespace planning_control::liom {
 
 struct TrajectoryOptimizerConfig {
   int finite_elements = 50;       // N_FE, paper Table I
@@ -26,14 +26,15 @@ struct CorridorPair {
 
 class TrajectoryOptimizer {
  public:
-  TrajectoryOptimizer(const OccupancyGrid& map, VehicleParameters vehicle = {},
+  TrajectoryOptimizer(const OccupancyGrid& map, VehicleParameters vehicle = WithTpcapCompetitionLimits(),
                       TrajectoryOptimizerConfig config = {});
 
   // Algorithm 3. Boundary state/control values are honored exactly except
   // goal.theta, which is represented by Eq. (5b), as required by the paper.
   OptimizationResult optimize(const PlanResult& coarse_path,
                               const TrajectoryPoint& start,
-                              const TrajectoryPoint& goal) const;
+                              const TrajectoryPoint& goal,
+                              PlanningClock::time_point deadline = PlanningClock::time_point::max()) const;
 
   std::vector<CorridorPair> buildCorridors(const Trajectory& reference) const;
 
@@ -48,4 +49,4 @@ class TrajectoryOptimizer {
   TrajectoryOptimizerConfig config_;
 };
 
-}  // namespace planning_control
+}  // namespace planning_control::liom

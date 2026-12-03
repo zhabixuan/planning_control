@@ -60,13 +60,14 @@ bool SampleArc(Pose2d start, double distance, double curvature, double step, Vis
 
 class HolonomicHeuristic {
  public:
-  HolonomicHeuristic(const Scene& scene, const Pose2d& goal, double resolution)
+  HolonomicHeuristic(const Scene& scene, const Pose2d& goal, double resolution,
+                     PlanningClock::time_point deadline)
       : bounds_(scene.searchBounds()), resolution_(resolution),
         width_(static_cast<int>(std::ceil((bounds_.xmax - bounds_.xmin) / resolution))),
         height_(static_cast<int>(std::ceil((bounds_.ymax - bounds_.ymin) / resolution))),
         distance_(std::size_t(width_) * height_, kInfinity) {
     std::vector<bool> blocked(distance_.size());
-    for (int y = 0; y < height_; ++y)
+    for (int y = 0; y < height_ && PlanningClock::now() < deadline; ++y)
       for (int x = 0; x < width_; ++x)
         blocked[index(x, y)] = scene.occupied({bounds_.xmin + (x + 0.5) * resolution_,
                                                 bounds_.ymin + (y + 0.5) * resolution_});
@@ -77,7 +78,7 @@ class HolonomicHeuristic {
     const auto goal_index = index(gx, gy);
     distance_[goal_index] = 0.0;
     open.emplace(0.0, goal_index);
-    while (!open.empty()) {
+    while (!open.empty() && PlanningClock::now() < deadline) {
       const auto [distance, id] = open.top();
       open.pop();
       if (distance != distance_[id]) continue;
@@ -134,8 +135,14 @@ HybridAStar::HybridAStar(VehicleParameters vehicle, HybridAStarConfig config)
 }
 
 PlanResult HybridAStar::plan(const Scene& world, const Pose2d& world_start,
-                             const Pose2d& world_goal) const {
+                             const Pose2d& world_goal,
+                             PlanningClock::time_point deadline) const {
+  deadline = CapPlanningDeadline(deadline);
   PlanResult result;
+  if (PlanningClock::now() >= deadline) {
+    result.message = "Hybrid A* deadline reached";
+    return result;
+  }
   const auto& bounds = world.searchBounds();
   if (!bounds.contains(world_start.x, world_start.y) || !bounds.contains(world_goal.x, world_goal.y)) {
     result.message = "TPCKC start or goal is outside the search window";
@@ -146,7 +153,7 @@ PlanResult HybridAStar::plan(const Scene& world, const Pose2d& world_start,
   const Pose2d start{world_start.x - origin.x, world_start.y - origin.y, world_start.theta};
   const Pose2d goal{world_goal.x - origin.x, world_goal.y - origin.y, world_goal.theta};
   const auto free = [&](const Pose2d& p) {
-    return std::isfinite(p.theta) && scene.searchBounds().contains(p.x, p.y) &&
+    return PlanningClock::now() < deadline && std::isfinite(p.theta) && scene.searchBounds().contains(p.x, p.y) &&
         !scene.overlapsVehicle(p, vehicle_);
   };
   if (!free(start) || !free(goal)) {
@@ -154,7 +161,7 @@ PlanResult HybridAStar::plan(const Scene& world, const Pose2d& world_start,
     return result;
   }
 
-  const HolonomicHeuristic holonomic(scene, goal, config_.xy_resolution);
+  const HolonomicHeuristic holonomic(scene, goal, config_.xy_resolution, deadline);
   const double max_curvature = std::tan(vehicle_.max_steering) / vehicle_.wheelbase;
   const auto space = std::make_shared<ReedsShepp>(1.0 / max_curvature);
   ob::ScopedState<ob::SE2StateSpace> from(space), to(space);
@@ -183,7 +190,8 @@ PlanResult HybridAStar::plan(const Scene& world, const Pose2d& world_start,
   std::unordered_map<Key, std::size_t, KeyHash> best;
   best.emplace(key(start, 0), 0);
   open.emplace(heuristic(start), 0);
-  while (!open.empty() && result.expanded_nodes < config_.max_expansions) {
+  while (!open.empty() && result.expanded_nodes < config_.max_expansions &&
+         PlanningClock::now() < deadline) {
     const auto [score, id] = open.top();
     open.pop();
     const auto current = nodes[id];
@@ -243,6 +251,12 @@ PlanResult HybridAStar::plan(const Scene& world, const Pose2d& world_start,
           result.path.back() = world_goal;
           result.directions.front() = result.directions[1];
         }
+        if (PlanningClock::now() >= deadline) {
+          result.path.clear();
+          result.directions.clear();
+          result.message = "Hybrid A* deadline reached";
+          return result;
+        }
         result.success = true;
         result.cost = cost;
         result.message = "TPCKC Hybrid A* path";
@@ -266,7 +280,8 @@ PlanResult HybridAStar::plan(const Scene& world, const Pose2d& world_start,
       }
     }
   }
-  result.message = "TPCKC Hybrid A* exhausted the search";
+  result.message = PlanningClock::now() >= deadline ? "Hybrid A* deadline reached"
+                                                    : "TPCKC Hybrid A* exhausted the search";
   return result;
 }
 

@@ -28,7 +28,7 @@
 
 #include <string_view>
 
-namespace planning_control::h_obca::detail {
+namespace planning_control::self_h_obca::detail {
 namespace {
 
 constexpr double kEpsilon = 1e-12;
@@ -157,4 +157,4 @@ std::vector<ReedsSheppPath> ReedsSheppPaths(Pose2d from, Pose2d to, double curva
   return paths;
 }
 
-}  // namespace planning_control::h_obca::detail
+}  // namespace planning_control::self_h_obca::detail

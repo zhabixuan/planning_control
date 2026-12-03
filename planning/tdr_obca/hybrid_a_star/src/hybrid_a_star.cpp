@@ -59,12 +59,12 @@ double EdgeCost(const HybridAStarConfig& config, double length, double steering,
 }
 
 std::vector<double> DistancePolicy(const Scene& scene, const Grid& grid, const Pose2d& goal,
-                                   double inflation) {
+                                   double inflation, PlanningClock::time_point deadline) {
   constexpr double inf = std::numeric_limits<double>::infinity();
   const NodeId cells = static_cast<NodeId>(grid.width) * grid.height;
   std::vector<double> costs(cells, inf);
   std::vector<bool> blocked(cells);
-  for (int y = 0; y < grid.height; ++y) {
+  for (int y = 0; y < grid.height && PlanningClock::now() < deadline; ++y) {
     for (int x = 0; x < grid.width; ++x) {
       const Point p(grid.bounds.xmin + x * grid.resolution, grid.bounds.ymin + y * grid.resolution);
       blocked[grid.xyIndex(x, y)] =
@@ -77,7 +77,7 @@ std::vector<double> DistancePolicy(const Scene& scene, const Grid& grid, const P
   Queue queue;
   costs[target] = 0.0;
   queue.emplace(0.0, target);
-  while (!queue.empty()) {
+  while (!queue.empty() && PlanningClock::now() < deadline) {
     const auto [cost, id] = queue.top();
     queue.pop();
     if (cost > costs[id]) continue;
@@ -99,17 +99,17 @@ std::vector<double> DistancePolicy(const Scene& scene, const Grid& grid, const P
 }
 
 bool SampleArc(const Scene& scene, const VehicleParameters& vehicle, double resolution, Pose2d from,
-               double length, double curvature, Samples& out) {
+               double length, double curvature, Samples& out, PlanningClock::time_point deadline) {
   const int direction = length < 0.0 ? -1 : 1;
   const double distance = std::abs(length);
   for (double d = resolution; d < distance - kTolerance; d += resolution) {
     const Pose2d next = Advance(from, direction * d, curvature);
-    if (!scene.bounds().contains(next.x, next.y) || scene.overlapsVehicle(next, vehicle)) return false;
+    if (PlanningClock::now() >= deadline || !scene.bounds().contains(next.x, next.y) || scene.overlapsVehicle(next, vehicle)) return false;
     out.poses.push_back(next);
     out.directions.push_back(direction);
   }
   const Pose2d end = Advance(from, length, curvature);
-  if (!scene.bounds().contains(end.x, end.y) || scene.overlapsVehicle(end, vehicle)) return false;
+  if (PlanningClock::now() >= deadline || !scene.bounds().contains(end.x, end.y) || scene.overlapsVehicle(end, vehicle)) return false;
   out.poses.push_back(end);
   out.directions.push_back(direction);
   return true;
@@ -117,7 +117,7 @@ bool SampleArc(const Scene& scene, const VehicleParameters& vehicle, double reso
 
 bool AnalyticExpansion(const Scene& scene, const VehicleParameters& vehicle,
                        const HybridAStarConfig& config, const Node& from, const Pose2d& goal,
-                       double curvature, Samples& shot, double& cost) {
+                       double curvature, Samples& shot, double& cost, PlanningClock::time_point deadline) {
   auto paths = detail::ReedsSheppPaths(from.pose, goal, curvature);
   const auto length = [](const detail::ReedsSheppPath& path) {
     return std::accumulate(path.lengths.begin(), path.lengths.end(), 0.0,
@@ -138,7 +138,7 @@ bool AnalyticExpansion(const Scene& scene, const VehicleParameters& vehicle,
       const double arc = path.lengths[i];
       if (std::abs(arc) <= kTolerance) continue;
       if (!SampleArc(scene, vehicle, config.motion_resolution, pose, arc,
-                     path.turns[i] * curvature, shot)) {
+                     path.turns[i] * curvature, shot, deadline)) {
         valid = false;
         break;
       }
@@ -174,8 +174,14 @@ HybridAStar::HybridAStar(VehicleParameters vehicle, HybridAStarConfig config)
     throw std::invalid_argument("Invalid TDR-OBCA Hybrid A* configuration");
 }
 
-PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose2d& goal) const {
+PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose2d& goal,
+                             PlanningClock::time_point deadline) const {
+  deadline = CapPlanningDeadline(deadline);
   PlanResult result;
+  if (PlanningClock::now() >= deadline) {
+    result.message = "Hybrid A* deadline reached";
+    return result;
+  }
   const auto& bounds = scene.bounds();
   if (!detail::FinitePose(start) || !detail::FinitePose(goal) ||
       !bounds.contains(start.x, start.y) || !bounds.contains(goal.x, goal.y) ||
@@ -194,7 +200,7 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
   const Grid grid{bounds, config_.xy_resolution, static_cast<int>(width),
                   static_cast<int>(height), static_cast<int>(headings)};
   // Reverse Dijkstra computes the same 2-D shortest-path heuristic for every cell.
-  const auto policy = DistancePolicy(scene, grid, goal, vehicle_.width / 2.0);
+  const auto policy = DistancePolicy(scene, grid, goal, vehicle_.width / 2.0, deadline);
   const auto heuristic = [&](const Pose2d& pose) {
     const double distance = policy[grid.xyIndex(grid.xIndex(pose.x), grid.yIndex(pose.y))];
     return std::isfinite(distance) ? distance : std::hypot(pose.x - goal.x, pose.y - goal.y);
@@ -218,13 +224,14 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
   Queue queue;
   queue.emplace(heuristic(origin), 0);
   Samples shot, primitive;
-  while (!queue.empty() && result.expanded_nodes < config_.max_expansions) {
+  while (!queue.empty() && result.expanded_nodes < config_.max_expansions &&
+         PlanningClock::now() < deadline) {
     const NodeId id = queue.top().second;
     queue.pop();
     const Node current = nodes[id];
     if (best.at(grid.cell(current.pose)) != id) continue;
     ++result.expanded_nodes;
-    if (AnalyticExpansion(scene, vehicle_, config_, current, target, curvature, shot, result.cost)) {
+    if (AnalyticExpansion(scene, vehicle_, config_, current, target, curvature, shot, result.cost, deadline)) {
       std::vector<NodeId> chain;
       for (NodeId i = id; i != kNoParent; i = nodes[i].parent) chain.push_back(i);
       Samples path{{origin}, {1}};
@@ -232,13 +239,20 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
         const Node& node = nodes[*i];
         SampleArc(scene, vehicle_, config_.motion_resolution, nodes[node.parent].pose,
                   node.direction * primitive_length,
-                  std::tan(node.steering) / vehicle_.wheelbase, path);
+                  std::tan(node.steering) / vehicle_.wheelbase, path, deadline);
+        if (PlanningClock::now() >= deadline) break;
       }
       path.poses.insert(path.poses.end(), shot.poses.begin(), shot.poses.end());
       path.directions.insert(path.directions.end(), shot.directions.begin(), shot.directions.end());
       if (path.poses.size() > 1) path.directions.front() = path.directions[1];
       result.path = std::move(path.poses);
       result.directions = std::move(path.directions);
+      if (PlanningClock::now() >= deadline) {
+        result.path.clear();
+        result.directions.clear();
+        result.message = "Hybrid A* deadline reached";
+        return result;
+      }
       result.success = true;
       result.message = "Hybrid A* found a collision-free sampled path";
       return result;
@@ -252,7 +266,7 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
         primitive.directions.clear();
         if (!SampleArc(scene, vehicle_, config_.motion_resolution, current.pose,
                        direction * primitive_length, std::tan(steering) / vehicle_.wheelbase,
-                       primitive))
+                       primitive, deadline))
           continue;
         const Pose2d next = primitive.poses.back();
         const Cell cell = grid.cell(next);
@@ -265,7 +279,8 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
     }
   }
   result.cost = 0.0;
-  result.message = queue.empty() ? "Hybrid A* exhausted the search space"
+  result.message = PlanningClock::now() >= deadline ? "Hybrid A* deadline reached"
+                   : queue.empty() ? "Hybrid A* exhausted the search space"
                                  : "Hybrid A* reached its expansion limit";
   return result;
 }

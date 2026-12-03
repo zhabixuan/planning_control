@@ -1,4 +1,4 @@
-#include "planning_control/trajectory_optimizer.hpp"
+#include "planning_control/liom/trajectory_optimizer.hpp"
 
 #include <adolc/adolc.h>
 #include <coin/IpIpoptApplication.hpp>
@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace planning_control {
+namespace planning_control::liom {
 namespace {
 
 constexpr int kVariablesPerKnot = 11;
@@ -407,8 +407,24 @@ Trajectory TrajectoryOptimizer::formInitialGuess(const PlanResult& path,
 
 OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
                                                  const TrajectoryPoint& start,
-                                                 const TrajectoryPoint& goal) const {
+                                                 const TrajectoryPoint& goal,
+                                                 PlanningClock::time_point deadline) const {
+  deadline = CapPlanningDeadline(deadline);
   OptimizationResult result;
+  if (PlanningClock::now() >= deadline) {
+    result.message = "Planning deadline reached";
+    return result;
+  }
+  const auto within_limits = [&](const TrajectoryPoint& state) {
+    return std::abs(state.v) <= vehicle_.max_velocity &&
+           std::abs(state.phi) <= vehicle_.max_steering &&
+           std::abs(state.a) <= vehicle_.max_acceleration &&
+           std::abs(state.omega) <= vehicle_.max_steering_rate;
+  };
+  if (!within_limits(start) || !within_limits(goal)) {
+    result.message = "Endpoint exceeds the vehicle motion limits";
+    return result;
+  }
   Trajectory guess;
   double guess_time = 0.0;
   try {
@@ -417,7 +433,14 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     result.message = e.what(); return result;
   }
 
+  const auto timed_out = [&]() -> OptimizationResult {
+    result.success = false;
+    result.trajectory.clear();
+    result.message = "Planning deadline reached";
+    return result;
+  };
   for (int iteration = 1; iteration <= config_.max_outer_iterations; ++iteration) {
+    if (PlanningClock::now() >= deadline) return timed_out();
     std::vector<CorridorPair> corridors;
     try { corridors = buildCorridors(guess); }
     catch (const std::exception& e) { result.message = e.what(); return result; }
@@ -433,10 +456,14 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     app->Options()->SetStringValue("hessian_approximation", "limited-memory");
     app->Options()->SetStringValue("linear_solver", "mumps");
     app->Options()->SetStringValue("mu_strategy", "adaptive");
+    const double remaining = RemainingPlanningSeconds(deadline);
+    if (remaining <= 0.0) return timed_out();
+    app->Options()->SetNumericValue("max_wall_time", remaining);
     if (app->Initialize() != Ipopt::Solve_Succeeded) {
       result.message = "IPOPT initialization failed"; return result;
     }
     const auto status = app->OptimizeTNLP(problem);
+    if (PlanningClock::now() >= deadline || status == Ipopt::Maximum_WallTime_Exceeded) return timed_out();
     const bool usable = status == Ipopt::Solve_Succeeded ||
         status == Ipopt::Solved_To_Acceptable_Level ||
         status == Ipopt::Search_Direction_Becomes_Too_Small ||
@@ -466,4 +493,4 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
   return result;
 }
 
-}  // namespace planning_control
+}  // namespace planning_control::liom

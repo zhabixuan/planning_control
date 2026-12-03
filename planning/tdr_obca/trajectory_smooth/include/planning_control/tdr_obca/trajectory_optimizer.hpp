@@ -9,7 +9,7 @@ namespace planning_control::tdr_obca {
 struct TrajectoryOptimizerConfig {
   double time_step = 0.5;       // Fixed for the temporal QP and final MPC.
   double horizon_ratio = 1.5;   // Section III-A, in [1.2, 1.5].
-  double reverse_speed_limit = 1.0;
+  double reverse_speed_limit = kTpcapSpeedLimit;
   double temporal_jerk_limit = 4.0;
   double temporal_distance_weight = 10.0;
   double temporal_acceleration_weight = 1.0;
@@ -52,13 +52,14 @@ struct OptimizationResult {
 
 class TrajectoryOptimizer {
  public:
-  TrajectoryOptimizer(VehicleParameters vehicle = PaperVehicle(),
+  TrajectoryOptimizer(VehicleParameters vehicle = WithTpcapCompetitionLimits(PaperVehicle()),
                       TrajectoryOptimizerConfig config = {});
 
   // The guide connects the requested poses. The initial state is fixed and
   // start.phi/start.a are the preceding control. The goal state is a soft target.
   OptimizationResult optimize(const Scene& scene, const PlanResult& guide,
-                              const TrajectoryPoint& start, const TrajectoryPoint& goal) const;
+                              const TrajectoryPoint& start, const TrajectoryPoint& goal,
+                              PlanningClock::time_point deadline = PlanningClock::time_point::max()) const;
 
  private:
   VehicleParameters vehicle_;

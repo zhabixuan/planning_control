@@ -12,16 +12,18 @@ struct ParkingPlan {
 
 class ParkingPlanner {
  public:
-  ParkingPlanner(VehicleParameters vehicle = PaperVehicle(), HybridAStarConfig search = {},
+  ParkingPlanner(VehicleParameters vehicle = WithTpcapCompetitionLimits(PaperVehicle()), HybridAStarConfig search = {},
                  TrajectoryOptimizerConfig optimization = {})
       : search_(vehicle, search), optimizer_(vehicle, optimization) {}
 
   ParkingPlan plan(const Scene& scene, const TrajectoryPoint& start,
-                   const TrajectoryPoint& goal) const {
+                   const TrajectoryPoint& goal,
+                   PlanningClock::time_point deadline = PlanningClock::time_point::max()) const {
+    deadline = CapPlanningDeadline(deadline);
     ParkingPlan plan;
-    plan.coarse = search_.plan(scene, start.pose(), goal.pose());
+    plan.coarse = search_.plan(scene, start.pose(), goal.pose(), deadline);
     if (plan.coarse.success)
-      plan.optimized = optimizer_.optimize(scene, plan.coarse, start, goal);
+      plan.optimized = optimizer_.optimize(scene, plan.coarse, start, goal, deadline);
     else
       plan.optimized.message = plan.coarse.message;
     return plan;

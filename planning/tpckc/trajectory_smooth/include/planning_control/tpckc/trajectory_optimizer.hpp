@@ -48,11 +48,13 @@ class TrajectoryOptimizer {
   TrajectoryOptimizer(VehicleParameters vehicle = PaperVehicle(),
                       TrajectoryOptimizerConfig config = {});
   OptimizationResult optimize(const Scene& scene, const PlanResult& coarse,
-                              const TrajectoryPoint& start, const TrajectoryPoint& goal) const;
+                              const TrajectoryPoint& start, const TrajectoryPoint& goal,
+                              PlanningClock::time_point deadline = PlanningClock::time_point::max()) const;
 
  private:
   OptimizationResult optimizeLocal(const Scene& scene, const PlanResult& coarse,
-                                   const TrajectoryPoint& start, const TrajectoryPoint& goal) const;
+                                   const TrajectoryPoint& start, const TrajectoryPoint& goal,
+                                   PlanningClock::time_point deadline) const;
 
   VehicleParameters vehicle_;
   TrajectoryOptimizerConfig config_;

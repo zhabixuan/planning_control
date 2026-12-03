@@ -17,7 +17,7 @@ struct TrajectoryOptimizerConfig {
   double time_variation = 0.2;  // Zero fixes the sampling time.
   std::size_t downsample_stride = 3;
   double warm_start_acceleration = 0.3;
-  double reverse_speed_limit = 1.0;
+  double reverse_speed_limit = kTpcapSpeedLimit;
   double minimum_clearance = 0.0;  // Zero denotes the papers' strict separation.
   double time_weight = 1.0;        // kappa in CDC (7) or q in TCST (20).
   Eigen::Matrix2d input_weights = Eigen::Vector2d(0.01, 0.1).asDiagonal();
@@ -59,13 +59,14 @@ struct OptimizationResult {
 
 class TrajectoryOptimizer {
  public:
-  TrajectoryOptimizer(VehicleParameters vehicle = PaperVehicle(),
+  TrajectoryOptimizer(VehicleParameters vehicle = WithTpcapCompetitionLimits(PaperVehicle()),
                       TrajectoryOptimizerConfig config = {});
 
   // The guide is sampled at Hybrid A*'s motion resolution. Start/goal fix the
   // four state components. start.phi and start.a are the preceding control.
   OptimizationResult optimize(const Scene& scene, const PlanResult& guide,
-                              const TrajectoryPoint& start, const TrajectoryPoint& goal) const;
+                              const TrajectoryPoint& start, const TrajectoryPoint& goal,
+                              PlanningClock::time_point deadline = PlanningClock::time_point::max()) const;
 
  private:
   VehicleParameters vehicle_;

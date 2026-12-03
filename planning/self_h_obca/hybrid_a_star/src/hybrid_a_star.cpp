@@ -1,4 +1,4 @@
-#include "planning_control/h_obca/hybrid_a_star.hpp"
+#include "planning_control/self_h_obca/hybrid_a_star.hpp"
 
 #include "../../src/validation.hpp"
 #include "reeds_shepp.hpp"
@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <utility>
 
-namespace planning_control::h_obca {
+namespace planning_control::self_h_obca {
 namespace {
 
 using detail::Advance;
@@ -65,11 +65,13 @@ bool ClipLine(double slope, double offset, double& lower, double& upper) {
 
 class SearchCollision {
  public:
-  SearchCollision(const Scene& scene, const VehicleParameters& vehicle, bool sampled)
-      : scene_(scene), vehicle_(vehicle), sampled_(sampled) {
+  SearchCollision(const Scene& scene, const VehicleParameters& vehicle, bool sampled,
+                  PlanningClock::time_point deadline)
+      : scene_(scene), vehicle_(vehicle), sampled_(sampled), deadline_(deadline) {
     if (!sampled_) return;
     for (const auto& obstacle : scene.obstacles()) {
       for (const auto& face : obstacle.faces()) {
+        if (PlanningClock::now() >= deadline_) return;
         Boundary edge{face.offset * face.normal, Point(-face.normal.y(), face.normal.x())};
         const auto& faces = obstacle.faces();
         const bool valid = std::all_of(faces.begin(), faces.end(), [&](const auto& other) {
@@ -82,7 +84,7 @@ class SearchCollision {
   }
 
   bool blocked(const Pose2d& pose) const {
-    if (!scene_.searchBounds().contains(pose.x, pose.y)) return true;
+    if (PlanningClock::now() >= deadline_ || !scene_.searchBounds().contains(pose.x, pose.y)) return true;
     if (!sampled_) return scene_.overlapsVehicle(pose, vehicle_);
 
     constexpr double resolution = 0.1;
@@ -116,6 +118,7 @@ class SearchCollision {
   const Scene& scene_;
   const VehicleParameters& vehicle_;
   bool sampled_;
+  PlanningClock::time_point deadline_;
   std::vector<Boundary> boundaries_;
 };
 
@@ -128,12 +131,12 @@ double EdgeCost(const HybridAStarConfig& config, double length, double steering,
 }
 
 std::vector<double> DistancePolicy(const Scene& scene, const Grid& grid, const Pose2d& goal,
-                                   double inflation) {
+                                   double inflation, PlanningClock::time_point deadline) {
   constexpr double inf = std::numeric_limits<double>::infinity();
   const NodeId cells = static_cast<NodeId>(grid.width) * grid.height;
   std::vector<double> costs(cells, inf);
   std::vector<bool> blocked(cells);
-  for (int y = 0; y < grid.height; ++y) {
+  for (int y = 0; y < grid.height && PlanningClock::now() < deadline; ++y) {
     for (int x = 0; x < grid.width; ++x) {
       const Point p(grid.bounds.xmin + x * grid.resolution, grid.bounds.ymin + y * grid.resolution);
       blocked[grid.xyIndex(x, y)] =
@@ -146,7 +149,7 @@ std::vector<double> DistancePolicy(const Scene& scene, const Grid& grid, const P
   Queue queue;
   costs[target] = 0.0;
   queue.emplace(0.0, target);
-  while (!queue.empty()) {
+  while (!queue.empty() && PlanningClock::now() < deadline) {
     const auto [cost, id] = queue.top();
     queue.pop();
     if (cost > costs[id]) continue;
@@ -243,8 +246,14 @@ HybridAStar::HybridAStar(VehicleParameters vehicle, HybridAStarConfig config)
     throw std::invalid_argument("Invalid H-OBCA Hybrid A* configuration");
 }
 
-PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose2d& goal) const {
+PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose2d& goal,
+                             PlanningClock::time_point deadline) const {
+  deadline = CapPlanningDeadline(deadline);
   PlanResult result;
+  if (PlanningClock::now() >= deadline) {
+    result.message = "Hybrid A* deadline reached";
+    return result;
+  }
   const auto& bounds = scene.searchBounds();
   if (!detail::FinitePose(start) || !detail::FinitePose(goal) ||
       !bounds.contains(start.x, start.y) || !bounds.contains(goal.x, goal.y) ||
@@ -262,9 +271,9 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
   }
   const Grid grid{bounds, config_.xy_resolution, static_cast<int>(width),
                   static_cast<int>(height), static_cast<int>(headings)};
-  const SearchCollision collision(scene, vehicle_, config_.sample_obstacle_boundaries);
+  const SearchCollision collision(scene, vehicle_, config_.sample_obstacle_boundaries, deadline);
   // Reverse Dijkstra computes the same 2-D shortest-path heuristic for every cell.
-  const auto policy = DistancePolicy(scene, grid, goal, vehicle_.width / 2.0);
+  const auto policy = DistancePolicy(scene, grid, goal, vehicle_.width / 2.0, deadline);
   const auto heuristic = [&](const Pose2d& pose) {
     const double distance = policy[grid.xyIndex(grid.xIndex(pose.x), grid.yIndex(pose.y))];
     return std::isfinite(distance) ? distance : std::hypot(pose.x - goal.x, pose.y - goal.y);
@@ -279,7 +288,8 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
   Queue queue;
   queue.emplace(heuristic(origin), 0);
   Samples shot, primitive;
-  while (!queue.empty() && result.expanded_nodes < config_.max_expansions) {
+  while (!queue.empty() && result.expanded_nodes < config_.max_expansions &&
+         PlanningClock::now() < deadline) {
     const NodeId id = queue.top().second;
     queue.pop();
     const Node current = nodes[id];
@@ -294,12 +304,19 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
         SampleArc(collision, config_.motion_resolution, nodes[node.parent].pose,
                   node.direction * primitive_length,
                   std::tan(node.steering) / vehicle_.wheelbase, path);
+        if (PlanningClock::now() >= deadline) break;
       }
       path.poses.insert(path.poses.end(), shot.poses.begin(), shot.poses.end());
       path.directions.insert(path.directions.end(), shot.directions.begin(), shot.directions.end());
       if (path.poses.size() > 1) path.directions.front() = path.directions[1];
       result.path = std::move(path.poses);
       result.directions = std::move(path.directions);
+      if (PlanningClock::now() >= deadline) {
+        result.path.clear();
+        result.directions.clear();
+        result.message = "Hybrid A* deadline reached";
+        return result;
+      }
       result.success = true;
       result.message = "Hybrid A* found a collision-free sampled path";
       return result;
@@ -327,9 +344,10 @@ PlanResult HybridAStar::plan(const Scene& scene, const Pose2d& start, const Pose
     }
   }
   result.cost = 0.0;
-  result.message = queue.empty() ? "Hybrid A* exhausted the search space"
+  result.message = PlanningClock::now() >= deadline ? "Hybrid A* deadline reached"
+                   : queue.empty() ? "Hybrid A* exhausted the search space"
                                  : "Hybrid A* reached its expansion limit";
   return result;
 }
 
-}  // namespace planning_control::h_obca
+}  // namespace planning_control::self_h_obca

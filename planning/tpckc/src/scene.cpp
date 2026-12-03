@@ -190,16 +190,7 @@ std::array<HalfSpace, 4> VehicleHalfSpaces(const VehicleParameters& v) {
 }
 
 VehicleParameters PaperVehicle() {
-  VehicleParameters vehicle;
-  vehicle.wheelbase = 2.8;
-  vehicle.front_overhang = 0.96;
-  vehicle.rear_overhang = 0.929;
-  vehicle.width = 2.0 * 0.971;
-  vehicle.max_velocity = 2.5;
-  vehicle.max_acceleration = 1.0;
-  vehicle.max_steering = 0.75;
-  vehicle.max_steering_rate = 0.5;
-  return vehicle;
+  return WithTpcapCompetitionLimits();
 }
 
 Point PlanningOrigin(const Pose2d& start) {

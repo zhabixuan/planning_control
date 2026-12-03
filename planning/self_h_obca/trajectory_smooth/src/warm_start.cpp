@@ -1,6 +1,6 @@
 #include "obca_internal.hpp"
 
-namespace planning_control::h_obca::detail {
+namespace planning_control::self_h_obca::detail {
 
 Trajectory BuildWarmStart(const PlanResult& guide, const TrajectoryPoint& start,
                           const TrajectoryPoint& goal, const VehicleParameters& vehicle,
@@ -72,4 +72,4 @@ Trajectory BuildWarmStart(const PlanResult& guide, const TrajectoryPoint& start,
   return warm;
 }
 
-}  // namespace planning_control::h_obca::detail
+}  // namespace planning_control::self_h_obca::detail

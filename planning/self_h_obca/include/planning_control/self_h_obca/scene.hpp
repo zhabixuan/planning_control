@@ -5,7 +5,7 @@
 #include <Eigen/Core>
 #include <optional>
 
-namespace planning_control::h_obca {
+namespace planning_control::self_h_obca {
 
 using Point = Eigen::Vector2d;
 
@@ -52,4 +52,4 @@ class Scene {
 
 VehicleParameters PaperVehicle(ParkingPaper paper = ParkingPaper::Cdc2018);
 
-}  // namespace planning_control::h_obca
+}  // namespace planning_control::self_h_obca

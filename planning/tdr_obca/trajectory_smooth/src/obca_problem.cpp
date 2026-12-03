@@ -148,13 +148,14 @@ class Problem final : public Ipopt::TNLP {
  public:
   Problem(const Scene& scene, const Trajectory& warm, const TrajectoryPoint& start,
           const TrajectoryPoint& goal, const VehicleParameters& vehicle,
-          const TrajectoryOptimizerConfig& config)
+          const TrajectoryOptimizerConfig& config, PlanningClock::time_point deadline)
       : config_(config), intervals_(static_cast<Index>(warm.size()) - 1),
         wheelbase_(vehicle.wheelbase), previous_steering_(start.phi),
         body_g_{vehicle.wheelbase + vehicle.front_overhang, vehicle.width / 2.0,
                 vehicle.rear_overhang, vehicle.width / 2.0} {
     const auto& bounds = scene.bounds();
     for (Index k = 0; k <= intervals_; ++k) {
+      if (PlanningClock::now() >= deadline) return;
       const auto& p = warm[k];
       guess_.insert(guess_.end(), {p.x, p.y, p.theta, p.v});
       if (k == 0) {
@@ -166,6 +167,7 @@ class Problem final : public Ipopt::TNLP {
     }
     const double steer_change = vehicle.max_steering_rate * config.time_step;
     for (Index k = 0; k < intervals_; ++k) {
+      if (PlanningClock::now() >= deadline) return;
       guess_.insert(guess_.end(), {warm[k].phi, warm[k].a});
       variables_.insert(variables_.end(), {{-vehicle.max_steering, vehicle.max_steering},
                                            {-vehicle.max_acceleration, vehicle.max_acceleration}});
@@ -199,6 +201,7 @@ class Problem final : public Ipopt::TNLP {
     for (Index i = 0; i < 4; ++i)
       addSquare(state(intervals_) + i, -1, target[i], config.terminal_weight);
     for (Index k = 1; k <= intervals_; ++k) {
+      if (PlanningClock::now() >= deadline) return;
       for (const auto& obstacle : scene.obstacles()) addObstacle(k, obstacle, vehicle, warm[k].pose());
     }
   }
@@ -447,8 +450,14 @@ class Problem final : public Ipopt::TNLP {
 
 OptimizationResult SolveObca(const Scene& scene, const Trajectory& warm,
                              const TrajectoryPoint& start, const TrajectoryPoint& goal,
-                             const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config) {
-  Ipopt::SmartPtr<Problem> problem = new Problem(scene, warm, start, goal, vehicle, config);
+                             const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
+                             PlanningClock::time_point deadline) {
+  if (PlanningClock::now() >= deadline) {
+    OptimizationResult result;
+    result.message = "Planning deadline reached";
+    return result;
+  }
+  Ipopt::SmartPtr<Problem> problem = new Problem(scene, warm, start, goal, vehicle, config, deadline);
   Ipopt::SmartPtr<Ipopt::IpoptApplication> app = IpoptApplicationFactory();
   auto options = app->Options();
   options->SetIntegerValue("print_level", 0);
@@ -463,20 +472,40 @@ OptimizationResult SolveObca(const Scene& scene, const Trajectory& warm,
   options->SetNumericValue("bound_push", 1e-6);
   options->SetNumericValue("bound_frac", 1e-6);
 
-  auto status = app->Initialize();
-  if (status == Ipopt::Solve_Succeeded) status = app->OptimizeTNLP(problem);
+  const double remaining = RemainingPlanningSeconds(deadline);
+  auto status = Ipopt::Maximum_WallTime_Exceeded;
+  if (remaining > 0.0) {
+    options->SetNumericValue("max_wall_time", remaining);
+    status = app->Initialize();
+    if (status == Ipopt::Solve_Succeeded) status = app->OptimizeTNLP(problem);
+  }
   auto result = problem->takeResult();
   result.solver_status = static_cast<int>(status);
+  if (PlanningClock::now() >= deadline || status == Ipopt::Maximum_WallTime_Exceeded) {
+    result.trajectory.clear();
+    result.message = "Planning deadline reached";
+    return result;
+  }
   if (status != Ipopt::Solve_Succeeded && status != Ipopt::Solved_To_Acceptable_Level) {
     result.trajectory.clear();
     result.message = "IPOPT did not solve the TDR-OBCA nonlinear program";
     return result;
   }
   for (const auto& p : result.trajectory) {
+    if (PlanningClock::now() >= deadline) {
+      result.trajectory.clear();
+      result.message = "Planning deadline reached";
+      return result;
+    }
     for (const auto& obstacle : scene.obstacles()) {
       const double distance = SignedDistance(p.pose(), vehicle, obstacle).signed_distance;
       result.minimum_signed_distance = std::min(result.minimum_signed_distance, distance);
     }
+  }
+  if (PlanningClock::now() >= deadline) {
+    result.trajectory.clear();
+    result.message = "Planning deadline reached";
+    return result;
   }
   result.collision_free_at_knots = !result.trajectory.empty() && result.minimum_signed_distance > 0.0;
   const double tolerance = 2.0 * config.tolerance;

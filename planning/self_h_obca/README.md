@@ -1,6 +1,6 @@
-# H-OBCA
+# Self H-OBCA
 
-C++17 parking implementation of *Autonomous Parking Using Optimization-Based Collision Avoidance* (CDC 2018) and *Optimization-Based Collision Avoidance* (TCST 2021). Link the `planning_control` CMake target and include `planning_control/h_obca/parking_planner.hpp`.
+C++17 parking implementation of *Autonomous Parking Using Optimization-Based Collision Avoidance* (CDC 2018) and *Optimization-Based Collision Avoidance* (TCST 2021). Link the `planning_self_h_obca` CMake target and include `planning_control/self_h_obca/parking_planner.hpp`.
 
 ## Paper configurations
 
@@ -10,7 +10,7 @@ C++17 parking implementation of *Autonomous Parking Using Optimization-Based Col
 | `TrajectoryOptimizerConfig::Tcst2021(maneuver)` | Forward Euler, `time_weight * final_time` from (20), acceleration limited to ±1.0 m/s² | Distance certificate in (15), with normal norm at most one and strict separation |
 | `TrajectoryOptimizerConfig::Tcst2021(maneuver, CollisionFormulation::MinimumPenetration)` | Same Euler dynamics and time cost, plus the linear sum of penetration slacks | Signed-distance certificate in (18), with a unit normal and one nonnegative slack per obstacle per interval start |
 
-Use `ParkingPlanner::ForPaper(config)` to pair the optimizer configuration with the corresponding vehicle limits. A default-constructed `ParkingPlanner` uses CDC reverse parking settings. The search uses a 0.3 m position grid, 5° heading bins, five steering commands per gear, and 0.1 m motion and obstacle boundary samples. Each default search primitive advances 0.4 m, following the sample implementation. Set `HybridAStarConfig::sample_obstacle_boundaries = false` to use rectangle clipping at each sampled pose. `Scene` accepts an optional separate search window in addition to the optimizer's rear-axle position bounds.
+Use `ParkingPlanner::ForPaper(config)` to pair the optimizer configuration with the corresponding vehicle limits. A default-constructed `ParkingPlanner` uses TPCAP competition motion limits and gives Hybrid A* and trajectory optimization a shared 15 s planning budget. The search uses a 0.3 m position grid, 5° heading bins, five steering commands per gear, and 0.1 m motion and obstacle boundary samples. Each default search primitive advances 0.4 m, following the sample implementation. Set `HybridAStarConfig::sample_obstacle_boundaries = false` to use rectangle clipping at each sampled pose. `Scene` accepts an optional separate search window in addition to the optimizer's rear-axle position bounds.
 
 Hybrid A* tries the canonical Reeds–Shepp candidates at each expanded node. Its guide supplies the horizon and pose, velocity, and control seeds. The fixed-pose dual warm start maximizes signed separation over support directions. The optimizer uses one shared sampling time and enforces the dual constraints at each interval start. The hard modes also check the fixed goal geometrically. Set `time_variation = 0` to fix the sampling time.
 
@@ -19,10 +19,10 @@ IPOPT accepts closed bounds. The strict inequalities in (7), (15), and (18) are 
 The CDC paper specifies nominal steps of 0.6 s (reverse) and 0.9 s (parallel), with ±20% variation. The TCST preset uses these values from the authors' [OBCA parking example](https://github.com/XiaojingGeorgeZhang/OBCA/blob/master/AutonomousParking/main.jl). Both presets use time weight 1 as a configurable choice. The TCST preset takes its input and rate matrices from the paper's reported driveability metric and uses a configurable penetration weight of 100. CDC control weights and the warm-start settings are implementation choices based on the [H-OBCA example](../../H-OBCA-master/ParkingSignedDist.jl) and [its driver](../../H-OBCA-master/main.jl).
 
 ```cpp
-#include "planning_control/h_obca/parking_planner.hpp"
+#include "planning_control/self_h_obca/parking_planner.hpp"
 
 namespace pc = planning_control;
-namespace obca = pc::h_obca;
+namespace obca = pc::self_h_obca;
 
 std::vector<obca::ConvexObstacle> obstacles{
     obca::ConvexObstacle({{{1, 0}, -1.3}, {{0, 1}, 5.0}}),

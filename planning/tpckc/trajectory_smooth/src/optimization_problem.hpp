@@ -40,6 +40,6 @@ Trajectory WarmStart(const PlanResult& coarse, const TrajectoryPoint& start,
 NlpSolution SolveProblem(const Trajectory& warm, const std::vector<Constraint>& constraints,
                          const TrajectoryPoint& start, const TrajectoryPoint& goal,
                          const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
-                         double trust_region);
+                         double trust_region, PlanningClock::time_point deadline);
 
 }  // namespace planning_control::tpckc::detail

@@ -52,7 +52,7 @@ struct TrajectoryOptimizerConfig {
   double geometry_change_position_trust_region = 0.35;
   double geometry_change_heading_trust_region = 0.20;
   int anytime_quality_iterations = 2;
-  double anytime_time_limit = 60.0;
+  double anytime_time_limit = kPlanningBudget.count();
   int max_solver_recoveries = 1;
 };
 
@@ -75,14 +75,15 @@ struct SweptValidationReport {
 
 class TrajectoryOptimizer {
  public:
-  TrajectoryOptimizer(const OccupancyGrid& map, VehicleParameters vehicle = {},
+  TrajectoryOptimizer(const OccupancyGrid& map, VehicleParameters vehicle = WithTpcapCompetitionLimits(),
                       TrajectoryOptimizerConfig config = {});
 
   // Algorithm 3. Boundary state/control values are honored exactly except
   // goal.theta, which is represented by Eq. (5b), as required by the paper.
   OptimizationResult optimize(const PlanResult& coarse_path,
                               const TrajectoryPoint& start,
-                              const TrajectoryPoint& goal) const;
+                              const TrajectoryPoint& goal,
+                              PlanningClock::time_point deadline = PlanningClock::time_point::max()) const;
 
   std::vector<CorridorPair> buildCorridors(const Trajectory& reference) const;
 

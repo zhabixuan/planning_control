@@ -1,6 +1,6 @@
-#include "planning_control/h_obca/trajectory_optimizer.hpp"
+#include "planning_control/self_h_obca/trajectory_optimizer.hpp"
 
-namespace planning_control::h_obca {
+namespace planning_control::self_h_obca {
 namespace {
 
 constexpr double kTolerance = 1e-10;
@@ -73,4 +73,4 @@ DualCertificate SignedDistance(const Pose2d& pose, const VehicleParameters& vehi
   return best;
 }
 
-}  // namespace planning_control::h_obca
+}  // namespace planning_control::self_h_obca

@@ -416,7 +416,12 @@ class Problem final : public Ipopt::TNLP {
 NlpSolution SolveProblem(const Trajectory& warm, const std::vector<Constraint>& constraints,
                          const TrajectoryPoint& start, const TrajectoryPoint& goal,
                          const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
-                         double trust_region) {
+                         double trust_region, PlanningClock::time_point deadline) {
+  if (PlanningClock::now() >= deadline) {
+    NlpSolution solution;
+    solution.status = Ipopt::Maximum_WallTime_Exceeded;
+    return solution;
+  }
   Ipopt::SmartPtr<Problem> problem = new Problem(warm, constraints, start, goal, vehicle, config,
                                                  trust_region);
   Ipopt::SmartPtr<Ipopt::IpoptApplication> app = IpoptApplicationFactory();
@@ -430,11 +435,16 @@ NlpSolution SolveProblem(const Trajectory& warm, const std::vector<Constraint>& 
   app->Options()->SetNumericValue("bound_relax_factor", 0.0);
   app->Options()->SetStringValue("mu_strategy", "adaptive");
   app->Options()->SetStringValue("mu_oracle", "probing");
-  auto status = app->Initialize();
-  if (status == Ipopt::Solve_Succeeded) status = app->OptimizeTNLP(problem);
+  const double remaining = RemainingPlanningSeconds(deadline);
+  auto status = Ipopt::Maximum_WallTime_Exceeded;
+  if (remaining > 0.0) {
+    app->Options()->SetNumericValue("max_wall_time", remaining);
+    status = app->Initialize();
+    if (status == Ipopt::Solve_Succeeded) status = app->OptimizeTNLP(problem);
+  }
   auto solution = std::move(problem->solution_);
-  solution.status = status;
-  if (status != Ipopt::Solve_Succeeded && status != Ipopt::Solved_To_Acceptable_Level)
+  solution.status = PlanningClock::now() < deadline ? status : Ipopt::Maximum_WallTime_Exceeded;
+  if (solution.status != Ipopt::Solve_Succeeded && solution.status != Ipopt::Solved_To_Acceptable_Level)
     solution.trajectory.clear();
   return solution;
 }

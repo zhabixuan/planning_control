@@ -20,7 +20,8 @@ class HybridAStar {
   HybridAStar(VehicleParameters vehicle = PaperVehicle(), HybridAStarConfig config = {});
   // Each direction belongs to the edge arriving at the corresponding pose.
   // A Reeds-Shepp gear switch is retained as an exact path sample.
-  PlanResult plan(const Scene& scene, const Pose2d& start, const Pose2d& goal) const;
+  PlanResult plan(const Scene& scene, const Pose2d& start, const Pose2d& goal,
+                  PlanningClock::time_point deadline = PlanningClock::time_point::max()) const;
 
  private:
   VehicleParameters vehicle_;

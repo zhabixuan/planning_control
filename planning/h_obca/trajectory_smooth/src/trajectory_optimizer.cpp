@@ -23,6 +23,7 @@ bool IsPositiveSemidefinite(const Eigen::Matrix2d& weights) {
 
 TrajectoryOptimizerConfig TrajectoryOptimizerConfig::Cdc2018(ParkingManeuver maneuver) {
   TrajectoryOptimizerConfig config;
+  config.reverse_speed_limit = 1.0;
   config.nominal_step = maneuver == ParkingManeuver::Reverse ? 0.6 : 0.9;
   return config;
 }
@@ -56,8 +57,14 @@ TrajectoryOptimizer::TrajectoryOptimizer(VehicleParameters vehicle, TrajectoryOp
 
 OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanResult& guide,
                                                  const TrajectoryPoint& start,
-                                                 const TrajectoryPoint& goal) const {
+                                                 const TrajectoryPoint& goal,
+                                                 PlanningClock::time_point deadline) const {
+  deadline = CapPlanningDeadline(deadline);
   OptimizationResult result;
+  if (PlanningClock::now() >= deadline) {
+    result.message = "Planning deadline reached";
+    return result;
+  }
   const auto valid_state = [&](const TrajectoryPoint& p) {
     return detail::FinitePose(p.pose()) && scene.bounds().contains(p.x, p.y) &&
            std::isfinite(p.v) && p.v >= -config_.reverse_speed_limit && p.v <= vehicle_.max_velocity;
@@ -86,7 +93,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
     }
   }
   const auto warm = detail::BuildWarmStart(guide, start, goal, vehicle_, config_);
-  return detail::SolveObca(scene, warm, start, vehicle_, config_);
+  return detail::SolveObca(scene, warm, start, vehicle_, config_, deadline);
 }
 
 }  // namespace planning_control::h_obca

@@ -1069,13 +1069,28 @@ Trajectory TrajectoryOptimizer::formInitialGuess(const PlanResult& path,
 
 OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
                                                  const TrajectoryPoint& start,
-                                                 const TrajectoryPoint& goal) const {
+                                                 const TrajectoryPoint& goal,
+                                                 PlanningClock::time_point deadline) const {
+  deadline = CapPlanningDeadline(deadline);
   OptimizationResult result;
+  if (PlanningClock::now() >= deadline) {
+    result.message = "Planning deadline reached";
+    return result;
+  }
   const auto solve_begin = std::chrono::steady_clock::now();
-  const auto elapsed_seconds = [&]() {
-    return std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - solve_begin).count();
+  if (config_.use_residual_balancing && config_.anytime_time_limit < kPlanningBudget.count())
+    deadline = std::min(deadline, solve_begin + std::chrono::duration_cast<PlanningClock::duration>(
+        std::chrono::duration<double>(config_.anytime_time_limit)));
+  const auto within_limits = [&](const TrajectoryPoint& state) {
+    return std::abs(state.v) <= vehicle_.max_velocity &&
+           std::abs(state.phi) <= vehicle_.max_steering &&
+           std::abs(state.a) <= vehicle_.max_acceleration &&
+           std::abs(state.omega) <= vehicle_.max_steering_rate;
   };
+  if (!within_limits(start) || !within_limits(goal)) {
+    result.message = "Endpoint exceeds the vehicle motion limits";
+    return result;
+  }
   Trajectory guess;
   double guess_time = 0.0;
   try {
@@ -1122,6 +1137,14 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     return result;
   };
 
+  const auto timed_out = [&]() -> OptimizationResult {
+    if (has_feasible_archive)
+      return restore_archive(best_feasible, "Planning deadline reached; returned feasible archive", true);
+    result.success = false;
+    result.trajectory.clear();
+    result.message = "Planning deadline reached";
+    return result;
+  };
   const auto increase_stagnant_penalty =
       [&](double current, double previous, double* weight) {
     if (!config_.use_residual_balancing ||
@@ -1141,17 +1164,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
   for (int iteration = 1;
        iteration <= config_.max_outer_iterations + result.mesh_refinements;
        ++iteration) {
-    if (config_.use_residual_balancing &&
-        elapsed_seconds() >= config_.anytime_time_limit) {
-      if (has_feasible_archive)
-        return restore_archive(
-            best_feasible,
-            "Improvement 4 time budget reached; returned best feasible archive",
-            true);
-      result.message =
-          "Improvement 4 time budget reached before a strictly feasible iterate";
-      return result;
-    }
+    if (PlanningClock::now() >= deadline) return timed_out();
     HybridCorridorResult geometry;
     try {
       geometry = BuildHybridCorridors(
@@ -1199,11 +1212,9 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
     app->Options()->SetStringValue("hessian_approximation", "limited-memory");
     app->Options()->SetStringValue("linear_solver", "mumps");
     app->Options()->SetStringValue("mu_strategy", "adaptive");
-    if (config_.use_residual_balancing) {
-      const double remaining = std::max(
-          0.1, config_.anytime_time_limit - elapsed_seconds());
-      app->Options()->SetNumericValue("max_wall_time", remaining);
-    }
+    const double remaining = RemainingPlanningSeconds(deadline);
+    if (remaining <= 0.0) return timed_out();
+    app->Options()->SetNumericValue("max_wall_time", remaining);
     if (app->Initialize() != Ipopt::Solve_Succeeded) {
       if (has_feasible_archive)
         return restore_archive(best_feasible,
@@ -1212,6 +1223,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
       result.message = "IPOPT initialization failed"; return result;
     }
     const auto status = app->OptimizeTNLP(problem);
+    if (PlanningClock::now() >= deadline || status == Ipopt::Maximum_WallTime_Exceeded) return timed_out();
     const bool usable = status == Ipopt::Solve_Succeeded ||
         status == Ipopt::Solved_To_Acceptable_Level ||
         status == Ipopt::Search_Direction_Becomes_Too_Small ||
@@ -1313,6 +1325,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const PlanResult& coarse_path,
         result.residuals.disc_geometry < config_.balanced_residual_tolerance &&
         result.residuals.terminal < config_.balanced_residual_tolerance &&
         result.residuals.exact_geometry < config_.balanced_residual_tolerance;
+    if (PlanningClock::now() >= deadline) return timed_out();
     const bool strictly_feasible =
         !rectangle_collision && result.continuous_collision_free &&
         result.swept_curvature_feasible && result.residuals.swept == 0.0 &&

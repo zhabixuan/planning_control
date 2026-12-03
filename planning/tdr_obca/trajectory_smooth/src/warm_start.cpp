@@ -202,7 +202,11 @@ Pose2d Interpolate(const GearPath& path, double s) {
 std::vector<SpeedKnot> SolveTemporalProfile(const GearPath& path, const VehicleParameters& vehicle,
                                            const TrajectoryOptimizerConfig& config,
                                            double initial_speed, double final_speed,
-                                           std::string& error) {
+                                           std::string& error, PlanningClock::time_point deadline) {
+  if (PlanningClock::now() >= deadline) {
+    error = "Planning deadline reached";
+    return {};
+  }
   const double s = path.distances.back();
   const double v = path.direction > 0 ? vehicle.max_velocity : config.reverse_speed_limit;
   const double a = vehicle.max_acceleration;
@@ -227,8 +231,18 @@ std::vector<SpeedKnot> SolveTemporalProfile(const GearPath& path, const VehicleP
   options->SetStringValue("jac_c_constant", "yes");
   options->SetStringValue("jac_d_constant", "yes");
   options->SetStringValue("hessian_constant", "yes");
+  const double remaining = RemainingPlanningSeconds(deadline);
+  if (remaining <= 0.0) {
+    error = "Planning deadline reached";
+    return {};
+  }
+  options->SetNumericValue("max_wall_time", remaining);
   auto status = app->Initialize();
   if (status == Ipopt::Solve_Succeeded) status = app->OptimizeTNLP(problem);
+  if (PlanningClock::now() >= deadline || status == Ipopt::Maximum_WallTime_Exceeded) {
+    error = "Planning deadline reached";
+    return {};
+  }
   if (status != Ipopt::Solve_Succeeded && status != Ipopt::Solved_To_Acceptable_Level) {
     error = "TDR-OBCA temporal QP failed (IPOPT status " + std::to_string(status) + ")";
     return {};
@@ -240,13 +254,18 @@ std::vector<SpeedKnot> SolveTemporalProfile(const GearPath& path, const VehicleP
 
 Trajectory BuildWarmStart(const PlanResult& guide, const TrajectoryPoint& start,
                           const TrajectoryPoint& goal, const VehicleParameters& vehicle,
-                          const TrajectoryOptimizerConfig& config, std::string& error) {
+                          const TrajectoryOptimizerConfig& config, std::string& error,
+                          PlanningClock::time_point deadline) {
   const double h = config.time_step;
   const Pose2d origin{start.x, start.y, std::remainder(start.theta, 2.0 * kPi)};
   const double target_heading = std::remainder(goal.theta, 2.0 * kPi);
   std::vector<GearPath> segments;
   Pose2d previous = origin;
   for (std::size_t k = 1; k < guide.path.size(); ++k) {
+    if (PlanningClock::now() >= deadline) {
+      error = "Planning deadline reached";
+      return {};
+    }
     auto p = k + 1 < guide.path.size() ? guide.path[k] : goal.pose();
     const double turn = std::remainder(std::remainder(p.theta, 2.0 * kPi) - previous.theta,
                                        2.0 * kPi);
@@ -276,9 +295,13 @@ Trajectory BuildWarmStart(const PlanResult& guide, const TrajectoryPoint& start,
     const double gear = segment.direction;
     const double v0 = i == 0 ? std::max(0.0, gear * start.v) : 0.0;
     const double v1 = i + 1 == segments.size() ? std::max(0.0, gear * goal.v) : 0.0;
-    const auto speed = SolveTemporalProfile(segment, vehicle, config, v0, v1, error);
+    const auto speed = SolveTemporalProfile(segment, vehicle, config, v0, v1, error, deadline);
     if (speed.empty()) return {};
     for (std::size_t k = 0; k + 1 < speed.size(); ++k) {
+      if (PlanningClock::now() >= deadline) {
+        error = "Planning deadline reached";
+        return {};
+      }
       const auto pose = Interpolate(segment, speed[k].s);
       const auto next = Interpolate(segment, speed[k + 1].s);
       const double ds = speed[k + 1].s - speed[k].s;

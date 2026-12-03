@@ -18,7 +18,7 @@ int main() {
 
   TrajectoryOptimizerConfig optimization;
   optimization.ipopt_print_level = 0;
-  ParkingPlanner planner(map, VehicleParameters{}, HybridAStarConfig{}, optimization);
+  ParkingPlanner planner(map, WithTpcapCompetitionLimits(), HybridAStarConfig{}, optimization);
   const auto result = planner.plan(start, goal);
   std::cout << "coarse success=" << result.coarse.success
             << " points=" << result.coarse.path.size()

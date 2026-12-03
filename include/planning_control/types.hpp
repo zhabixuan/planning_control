@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -12,6 +13,18 @@ namespace planning_control {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kInfinity = 1.0e19;
+inline constexpr double kTpcapSpeedLimit = 2.5;
+inline constexpr auto kPlanningBudget = std::chrono::seconds(15);
+using PlanningClock = std::chrono::steady_clock;
+
+inline PlanningClock::time_point CapPlanningDeadline(
+    PlanningClock::time_point deadline = PlanningClock::time_point::max()) {
+  return std::min(deadline, PlanningClock::now() + kPlanningBudget);
+}
+
+inline double RemainingPlanningSeconds(PlanningClock::time_point deadline) {
+  return std::chrono::duration<double>(deadline - PlanningClock::now()).count();
+}
 
 inline double NormalizeAngle(double angle) {
   while (angle > kPi) angle -= 2.0 * kPi;
@@ -63,6 +76,15 @@ struct VehicleParameters {
     return 0.5 * std::sqrt(quarter_length * quarter_length * 4.0 + width * width);
   }
 };
+
+// Apply the competition's motion limits while preserving the chosen vehicle geometry.
+inline VehicleParameters WithTpcapCompetitionLimits(VehicleParameters vehicle = {}) {
+  vehicle.max_velocity = kTpcapSpeedLimit;
+  vehicle.max_acceleration = 1.0;
+  vehicle.max_steering = 0.75;
+  vehicle.max_steering_rate = 0.50;
+  return vehicle;
+}
 
 struct AxisAlignedBox {
   double xmin = 0.0;

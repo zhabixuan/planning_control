@@ -1,9 +1,9 @@
-#include "planning_control/h_obca/scene.hpp"
+#include "planning_control/self_h_obca/scene.hpp"
 
 #include <array>
 #include <utility>
 
-namespace planning_control::h_obca {
+namespace planning_control::self_h_obca {
 namespace {
 
 constexpr double kTolerance = 1e-9;
@@ -140,4 +140,4 @@ VehicleParameters PaperVehicle(ParkingPaper paper) {
   return vehicle;
 }
 
-}  // namespace planning_control::h_obca
+}  // namespace planning_control::self_h_obca

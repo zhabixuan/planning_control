@@ -16,11 +16,11 @@ bool IsInside(Point p, const std::array<HalfSpace, 4>& sides) {
 }
 
 std::set<Key> DetectIntrusions(const Scene& scene, const Trajectory& trajectory,
-                               const VehicleParameters& vehicle) {
+                               const VehicleParameters& vehicle, PlanningClock::time_point deadline) {
   std::set<Key> collision;
   const auto vehicle_vertices = VehicleVertices(vehicle);
   const auto vehicle_sides = VehicleHalfSpaces(vehicle);
-  for (std::size_t k = 1; k + 1 < trajectory.size(); ++k) {
+  for (std::size_t k = 1; k + 1 < trajectory.size() && PlanningClock::now() < deadline; ++k) {
     const auto& q = trajectory[k];
     const Point origin{q.x, q.y};
     const double c = std::cos(q.theta), s = std::sin(q.theta);
@@ -138,8 +138,14 @@ TrajectoryOptimizer::TrajectoryOptimizer(VehicleParameters vehicle, TrajectoryOp
 
 OptimizationResult TrajectoryOptimizer::optimize(const Scene& world, const PlanResult& coarse,
                                                  const TrajectoryPoint& start,
-                                                 const TrajectoryPoint& goal) const {
+                                                 const TrajectoryPoint& goal,
+                                                 PlanningClock::time_point deadline) const {
+  deadline = CapPlanningDeadline(deadline);
   OptimizationResult result;
+  if (PlanningClock::now() >= deadline) {
+    result.message = "Planning deadline reached";
+    return result;
+  }
   if (!coarse.success || coarse.path.empty() || coarse.directions.size() != coarse.path.size() ||
       !ValidBoundary(start, vehicle_) || !ValidBoundary(goal, vehicle_)) {
     result.message = "TPCKC requires a valid Hybrid A* path and endpoint states";
@@ -174,17 +180,22 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& world, const PlanR
   local_start.y -= origin.y;
   local_goal.x -= origin.x;
   local_goal.y -= origin.y;
-  result = optimizeLocal(scene, local_path, local_start, local_goal);
+  result = optimizeLocal(scene, local_path, local_start, local_goal, deadline);
   for (auto& p : result.trajectory) {
     p.x += origin.x;
     p.y += origin.y;
+  }
+  if (PlanningClock::now() >= deadline) {
+    result.success = false;
+    result.trajectory.clear();
+    result.message = "Planning deadline reached";
   }
   return result;
 }
 
 OptimizationResult TrajectoryOptimizer::optimizeLocal(
     const Scene& scene, const PlanResult& coarse, const TrajectoryPoint& start,
-    const TrajectoryPoint& goal) const {
+    const TrajectoryPoint& goal, PlanningClock::time_point deadline) const {
   OptimizationResult result;
   if (scene.overlapsVehicle(start.pose(), vehicle_) || scene.overlapsVehicle(goal.pose(), vehicle_)) {
     result.message = "TPCKC endpoint in collision";
@@ -216,7 +227,7 @@ OptimizationResult TrajectoryOptimizer::optimizeLocal(
   std::set<Key> accumulated;
   std::size_t type_a = 0;
   const auto solve = [&](SolveStage stage, const Trajectory& warm, double radius) {
-    auto solved = detail::SolveProblem(warm, constraints, start, final, vehicle_, config_, radius);
+    auto solved = detail::SolveProblem(warm, constraints, start, final, vehicle_, config_, radius, deadline);
     result.stages.push_back({stage, type_a, constraints.size() - type_a, solved.status});
     if (solved.trajectory.empty()) {
       const char* name = stage == SolveStage::First ? "first" :
@@ -229,8 +240,8 @@ OptimizationResult TrajectoryOptimizer::optimizeLocal(
 
   // Algorithm 1, lines 1-2: the first NLP has no collision constraints.
   auto current = solve(SolveStage::First, ha, config_.first_trust_region);
-  auto violations = DetectIntrusions(scene, current.trajectory, vehicle_);
-  while (!current.trajectory.empty()) {
+  auto violations = DetectIntrusions(scene, current.trajectory, vehicle_, deadline);
+  while (!current.trajectory.empty() && PlanningClock::now() < deadline) {
     if (!violations.empty()) {
       const auto& warm = result.stages.size() == 1 ? ha : current.trajectory;
       // Algorithm 2: propagate from the original detection set only,
@@ -243,17 +254,18 @@ OptimizationResult TrajectoryOptimizer::optimizeLocal(
           propagated.insert({k, key.type, key.obstacle, key.vertex});
       }
       for (const auto& key : propagated) {
+        if (PlanningClock::now() >= deadline) break;
         if (!accumulated.insert(key).second) continue;
         constraints.push_back(NewConstraint(scene, key, warm, vehicle_));
         type_a += key.type == Type::A;
       }
       current = solve(SolveStage::Intermediate, warm, config_.intermediate_trust_region);
-      violations = DetectIntrusions(scene, current.trajectory, vehicle_);
+      violations = DetectIntrusions(scene, current.trajectory, vehicle_, deadline);
       continue;
     }
     current = solve(SolveStage::FinalTrial, current.trajectory, config_.final_trust_region);
     if (current.trajectory.empty()) break;
-    violations = DetectIntrusions(scene, current.trajectory, vehicle_);
+    violations = DetectIntrusions(scene, current.trajectory, vehicle_, deadline);
     if (violations.empty()) {
       result.success = true;
       result.trajectory = std::move(current.trajectory);
