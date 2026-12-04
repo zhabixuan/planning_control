@@ -1,6 +1,6 @@
 #pragma once
 
-#include "planning_control/self_h_obca/scene.hpp"
+#include "planning_control/self_h_obca/replay.hpp"
 
 #include <array>
 
@@ -13,6 +13,7 @@ enum class CollisionFormulation {
 };
 
 enum class ObstacleConstraintMode { Full, FixedDistance, Cumulative };
+enum class MeshMode { Paper, Fixed, Diagnose, Adaptive };
 
 struct TrajectoryOptimizerConfig {
   double nominal_step = 0.6;    // Reverse parking. Use 0.9 for parallel parking.
@@ -36,6 +37,12 @@ struct TrajectoryOptimizerConfig {
   double activation_distance = 0.04;    // Metres beyond the separation margin.
   double propagation_time = 0.75;       // Seconds on either side of a violating knot.
   int max_sparse_rounds = 4;
+  MeshMode mesh_mode = MeshMode::Adaptive;
+  std::size_t uniform_subdivisions = 1;
+  double minimum_step = 0.04;
+  std::size_t max_refinements = 6;
+  std::size_t max_added_knots = 36;
+  double refinement_clearance_buffer = 0.03;
 
   static TrajectoryOptimizerConfig Cdc2018(ParkingManeuver maneuver);
   static TrajectoryOptimizerConfig Tcst2021(
@@ -72,8 +79,13 @@ struct OptimizationResult {
   double screening_seconds = 0.0;
   double node_check_seconds = 0.0;
   std::vector<ObstacleRoundReport> obstacle_rounds;
+  std::size_t initial_knots = 0, final_knots = 0, refinement_rounds = 0;
+  std::size_t sweep_subdivisions = 0, collision_intervals = 0, uncertified_intervals = 0;
+  std::vector<SweepWitness> initial_witnesses;
+  ReplayReport replay;
+  double first_delivery_seconds = kInfinity;  // Relative to optimizer entry.
   Trajectory trajectory;  // Controls are defined only before the terminal knot.
-  double step = 0.0;
+  double step = 0.0;  // Mean interval duration; use trajectory timestamps for individual steps.
   double final_time = 0.0;
   double objective = kInfinity;
   double max_constraint_violation = kInfinity;

@@ -61,6 +61,7 @@ add_library(planning_self_h_obca
   planning/self_h_obca/trajectory_smooth/src/warm_start.cpp
   planning/self_h_obca/trajectory_smooth/src/obca_problem.cpp
   planning/self_h_obca/trajectory_smooth/src/cumulative_obstacles.cpp
+  planning/self_h_obca/trajectory_smooth/src/mesh_refinement.cpp
   planning/self_h_obca/trajectory_smooth/src/trajectory_optimizer.cpp)
 target_include_directories(planning_self_h_obca PUBLIC
   include
@@ -122,4 +123,7 @@ if(BUILD_TESTING)
   add_executable(self_h_obca_improvement1_tests tests/self_h_obca_improvement1_tests.cpp)
   target_link_libraries(self_h_obca_improvement1_tests PRIVATE planning_self_h_obca)
   add_test(NAME self_h_obca_improvement1_tests COMMAND self_h_obca_improvement1_tests)
+  add_executable(self_h_obca_improvement3_tests tests/self_h_obca_improvement3_tests.cpp)
+  target_link_libraries(self_h_obca_improvement3_tests PRIVATE planning_self_h_obca)
+  add_test(NAME self_h_obca_improvement3_tests COMMAND self_h_obca_improvement3_tests)
 endif()

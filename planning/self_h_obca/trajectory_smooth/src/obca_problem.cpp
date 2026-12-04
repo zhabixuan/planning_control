@@ -1,4 +1,5 @@
 #include "obca_internal.hpp"
+#include "../../src/held_bicycle.hpp"
 
 #include <coin/IpIpoptApplication.hpp>
 #include <coin/IpTNLP.hpp>
@@ -13,11 +14,11 @@ namespace {
 using Ipopt::Index;
 using Ipopt::Number;
 
-constexpr int kLocalSize = 5;
+constexpr int kLocalSize = 6;
 using Gradient = Eigen::Matrix<double, kLocalSize, 1>;
 using Hessian = Eigen::Matrix<double, kLocalSize, kLocalSize>;
 
-// Each nonlinear expression depends on at most five local arguments. For the
+// Each nonlinear expression depends on at most six local arguments. For the
 // collision rows, the two entries of A' * lambda are linear local arguments.
 struct Jet {
   double value;
@@ -60,6 +61,7 @@ double Sin(double x) { return std::sin(x); }
 double Cos(double x) { return std::cos(x); }
 double Tan(double x) { return std::tan(x); }
 double Inverse(double x) { return 1.0 / x; }
+double Sinc(double x) { return SincAt(x).value; }
 Jet Sin(const Jet& x) { return Compose(x, Sin(x.value), Cos(x.value), -Sin(x.value)); }
 Jet Cos(const Jet& x) { return Compose(x, Cos(x.value), -Sin(x.value), -Cos(x.value)); }
 Jet Tan(const Jet& x) {
@@ -69,6 +71,10 @@ Jet Tan(const Jet& x) {
 Jet Inverse(const Jet& x) {
   const double q = Inverse(x.value);
   return Compose(x, q, -q * q, 2.0 * q * q * q);
+}
+Jet Sinc(const Jet& x) {
+  const auto d = SincAt(x.value);
+  return Compose(x, d.value, d.first, d.second);
 }
 
 template <class Scalar>
@@ -159,11 +165,15 @@ class Problem final : public Ipopt::TNLP {
  public:
   Problem(const Scene& scene, const Trajectory& warm, const TrajectoryPoint& previous_input,
           const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
-          const ObstacleKeys& keys, const Trajectory* trust_center, const NlpWarmStart* previous,
+          const ObstacleKeys& keys, const std::vector<double>& nominal_steps,
+          const ObstacleKeys& refinement_keys,
+          const Trajectory* trust_center, const NlpWarmStart* previous,
           PlanningClock::time_point deadline)
       : deadline_(deadline), warm_(warm), config_(config), intervals_(static_cast<Index>(warm.size()) - 1),
         wheelbase_(vehicle.wheelbase),
         soft_(config.collision_formulation == CollisionFormulation::MinimumPenetration),
+        exact_(!nominal_steps.empty()),
+        local_time_(exact_ && !refinement_keys.empty()),
         midpoint_fraction_(config.paper == ParkingPaper::Cdc2018 ? 0.5 : 0.0),
         time_cost_coefficient_(config.time_weight *
                                (config.paper == ParkingPaper::Tcst2021 ? intervals_ : 1)),
@@ -171,9 +181,20 @@ class Problem final : public Ipopt::TNLP {
                                    soft_ ? 0.0 : config.minimum_clearance)),
         body_g_{vehicle.wheelbase + vehicle.front_overhang, vehicle.width / 2.0,
                 vehicle.rear_overhang, vehicle.width / 2.0} {
-    guess_ = {previous ? previous->step : config.nominal_step};
-    variables_ = {{config.nominal_step * (1.0 - config.time_variation),
-                   config.nominal_step * (1.0 + config.time_variation)}};
+    if (exact_) {
+      for (Index k = 0; k < timeColumns(); ++k) {
+        const double nominal = nominal_steps[k];
+        const double upper = nominal * (1.0 + config.time_variation);
+        const double lower = std::min(upper, std::max(config.minimum_step,
+                                                      nominal * (1.0 - config.time_variation)));
+        guess_.push_back(std::clamp(warm[k + 1].t - warm[k].t, lower, upper));
+        variables_.push_back({lower, upper});
+      }
+    } else {
+      guess_ = {previous ? previous->step : config.nominal_step};
+      variables_ = {{config.nominal_step * (1.0 - config.time_variation),
+                     config.nominal_step * (1.0 + config.time_variation)}};
+    }
     const auto& bounds = scene.bounds();
     for (Index k = 0; k <= intervals_; ++k) {
       if (PlanningClock::now() >= deadline_) return;
@@ -211,7 +232,7 @@ class Problem final : public Ipopt::TNLP {
       dynamics.add(state(k) + 3, 1);  // speed
       dynamics.add(input(k), 2);      // steering
       dynamics.add(input(k) + 1, 3);  // acceleration
-      dynamics.add(0, 4);             // common sampling time
+      dynamics.add(stepColumn(k), 4);
       dynamics.prepare(row, 4, jacobian_, hessian_);
 
       auto& control = controls_.emplace_back();
@@ -224,7 +245,8 @@ class Problem final : public Ipopt::TNLP {
         control.constants[2] = previous_input.phi;
         control.constants[3] = previous_input.a;
       }
-      control.add(0, 4);
+      control.add(stepColumn(k), 4);
+      if (exact_) control.add(stepColumn(std::max(k - 1, 0)), 5);
       control.prepare(row + 4, 1, jacobian_, hessian_);
     }
 
@@ -245,7 +267,8 @@ class Problem final : public Ipopt::TNLP {
         const auto found = previous->obstacles.find(key);
         if (found != previous->obstacles.end()) saved = &found->second;
       }
-      addObstacle(key, scene.obstacles()[key.second], vehicle, saved);
+      const double extra = refinement_keys.count(key) ? config.refinement_clearance_buffer : 0.0;
+      addObstacle(key, scene.obstacles()[key.second], vehicle, saved, extra);
     }
   }
 
@@ -291,7 +314,7 @@ class Problem final : public Ipopt::TNLP {
   }
 
   bool eval_f(Index, const Number* x, bool, Number& objective) override {
-    objective = time_cost_coefficient_ * x[0];
+    objective = exact_ ? 0.0 : time_cost_coefficient_ * x[0];
     for (const auto& control : controls_) objective += effort(control.arguments<double>(x));
     for (Index slack : slack_columns_) objective += config_.penetration_weight * x[slack];
     return std::isfinite(objective);
@@ -299,7 +322,7 @@ class Problem final : public Ipopt::TNLP {
 
   bool eval_grad_f(Index n, const Number* x, bool, Number* gradient) override {
     std::fill_n(gradient, n, 0.0);
-    gradient[0] = time_cost_coefficient_;
+    if (!exact_) gradient[0] = time_cost_coefficient_;
     for (const auto& control : controls_) control.addGradient(effort(control.arguments<Jet>(x)), gradient);
     for (Index slack : slack_columns_) gradient[slack] = config_.penetration_weight;
     return true;
@@ -353,8 +376,6 @@ class Problem final : public Ipopt::TNLP {
       return;
 
     solution_.objective = objective;
-    solution_.step = x[0];
-    solution_.final_time = intervals_ * x[0];
     solution_.max_constraint_violation = 0.0;
     for (Index i = 0; i < n; ++i)
       solution_.max_constraint_violation =
@@ -364,17 +385,22 @@ class Problem final : public Ipopt::TNLP {
           std::max(solution_.max_constraint_violation, constraints_[i].violation(g[i]));
     for (Index slack : slack_columns_) solution_.total_penetration_slack += x[slack];
 
+    double time = 0.0;
     for (Index k = 0; k <= intervals_; ++k) {
       const double* s = x + state(k);
       TrajectoryPoint p{s[0], s[1], s[2], s[3]};
-      p.t = k * x[0];
+      p.t = exact_ ? time : k * x[0];
       if (k < intervals_) {
         p.phi = x[input(k)];
         p.a = x[input(k) + 1];
-        p.omega = (p.phi - (k == 0 ? controls_[0].constants[2] : x[input(k - 1)])) / x[0];
+        const double previous_step = x[stepColumn(std::max(k - 1, 0))];
+        p.omega = (p.phi - (k == 0 ? controls_[0].constants[2] : x[input(k - 1)])) / previous_step;
+        time += x[stepColumn(k)];
       }
       solution_.trajectory.push_back(p);
     }
+    solution_.final_time = solution_.trajectory.back().t;
+    solution_.step = solution_.final_time / intervals_;
     if (status == Ipopt::SUCCESS || status == Ipopt::STOP_AT_ACCEPTABLE_POINT) {
       const auto copy = [&](Index col, Index cols, Index row, Index rows) {
         Multipliers values;
@@ -414,7 +440,9 @@ class Problem final : public Ipopt::TNLP {
     Block block;
   };
 
-  Index state(Index k) const { return 1 + 4 * k; }
+  Index timeColumns() const { return local_time_ ? intervals_ : 1; }
+  Index stepColumn(Index k) const { return local_time_ ? k : 0; }
+  Index state(Index k) const { return timeColumns() + 4 * k; }
   Index input(Index k) const { return state(intervals_ + 1) + 2 * k; }
 
   void linear(Index row, Index column, double scale) {
@@ -422,7 +450,7 @@ class Problem final : public Ipopt::TNLP {
   }
 
   void addObstacle(const ObstacleKey& key, const ConvexObstacle& obstacle,
-                   const VehicleParameters& vehicle, const ObstacleWarmStart* saved) {
+                   const VehicleParameters& vehicle, const ObstacleWarmStart* saved, double extra) {
     const Index k = key.first;
     const auto& faces = obstacle.faces();
     const Index lambda = variables_.size();
@@ -461,7 +489,7 @@ class Problem final : public Ipopt::TNLP {
     // IPOPT accepts closed bounds. Keep the separation residual positive
     // even after allowing the configured feasibility tolerance.
     constraints_.insert(constraints_.end(), {{norm_lower, 1.0}, {0, 0}, {0, 0},
-                                             {separation_lower_, kInfinity}});
+                                             {separation_lower_ + extra, kInfinity}});
     if (soft_) {
       const Index slack = variables_.size();
       slack_columns_.push_back(slack);
@@ -493,35 +521,41 @@ class Problem final : public Ipopt::TNLP {
 
   template <class Scalar>
   Scalar effort(const std::array<Scalar, kLocalSize>& p) const {
-    const auto& [steer, acc, prev_steer, prev_acc, step] = p;
+    const auto& [steer, acc, prev_steer, prev_acc, step, previous_step] = p;
     const auto quadratic = [](const Eigen::Matrix2d& q, const Scalar& a, const Scalar& b) {
       return q(0, 0) * Square(a) + (2.0 * q(0, 1)) * a * b + q(1, 1) * Square(b);
     };
-    return quadratic(config_.input_weights, steer, acc) +
-           quadratic(config_.input_rate_weights, steer - prev_steer, acc - prev_acc) *
-               Square(Inverse(step));
+    const auto input = quadratic(config_.input_weights, steer, acc);
+    const auto change = quadratic(config_.input_rate_weights, steer - prev_steer, acc - prev_acc);
+    if (exact_)
+      return step * (config_.time_weight + input) + change * Inverse(previous_step);
+    return input + change * Square(Inverse(step));
   }
 
   template <class Scalar, class Emit>
   void evaluateConstraints(const double* x, const Emit& emit) const {
     for (Index k = 0; k < intervals_; ++k) {
       const auto& dynamics = dynamics_[k];
-      const auto [heading, speed, steer, acc, step] = dynamics.arguments<Scalar>(x);
+      const auto args = dynamics.arguments<Scalar>(x);
+      const auto& [heading, speed, steer, acc, step, unused] = args;
       const auto curvature = (1.0 / wheelbase_) * Tan(steer);
-      const auto integration_heading = heading + midpoint_fraction_ * step * speed * curvature;
-      const auto distance = step * (speed + midpoint_fraction_ * step * acc);
+      const auto distance = step * (speed + (exact_ ? 0.5 : midpoint_fraction_) * step * acc);
+      const auto turn = distance * curvature;
+      const auto integration_heading = exact_ ? heading + 0.5 * turn
+                                               : heading + midpoint_fraction_ * step * speed * curvature;
+      const auto chord = exact_ ? distance * Sinc(0.5 * turn) : distance;
       const Index row = 5 * k;
-      emit(dynamics, row, 0, -1.0 * distance * Cos(integration_heading));
-      emit(dynamics, row, 1, -1.0 * distance * Sin(integration_heading));
-      emit(dynamics, row, 2, -1.0 * distance * curvature);
+      emit(dynamics, row, 0, -1.0 * chord * Cos(integration_heading));
+      emit(dynamics, row, 1, -1.0 * chord * Sin(integration_heading));
+      emit(dynamics, row, 2, -1.0 * turn);
       emit(dynamics, row, 3, -1.0 * step * acc);
       const auto& control = controls_[k];
       const auto p = control.arguments<Scalar>(x);
-      emit(control, row + 4, 0, (p[0] - p[2]) * Inverse(p[4]));
+      emit(control, row + 4, 0, (p[0] - p[2]) * Inverse(p[exact_ ? 5 : 4]));
     }
     for (const auto& collision : collisions_) {
       const auto& block = collision.block;
-      const auto [px, py, heading, nx, ny] = block.arguments<Scalar>(x);
+      const auto [px, py, heading, nx, ny, unused] = block.arguments<Scalar>(x);
       const auto c = Cos(heading), s = Sin(heading);
       emit(block, collision.row, 0, Square(nx) + Square(ny));
       emit(block, collision.row, 1, c * nx + s * ny);
@@ -538,7 +572,7 @@ class Problem final : public Ipopt::TNLP {
   const TrajectoryOptimizerConfig& config_;
   Index intervals_;
   double wheelbase_;
-  bool soft_;
+  bool soft_, exact_, local_time_;
   double midpoint_fraction_;
   double time_cost_coefficient_;
   double separation_lower_;
@@ -558,11 +592,13 @@ class Problem final : public Ipopt::TNLP {
 NlpResult SolveObca(const Scene& scene, const Trajectory& guess,
                     const TrajectoryPoint& start, const VehicleParameters& vehicle,
                     const TrajectoryOptimizerConfig& config, const ObstacleKeys& keys,
+                    const std::vector<double>& nominal_steps, const ObstacleKeys& refinement_keys,
                     const Trajectory* trust_center, const NlpWarmStart* previous,
                     PlanningClock::time_point deadline) {
   const auto assembly_start = PlanningClock::now();
   Ipopt::SmartPtr<Problem> problem =
-      new Problem(scene, guess, start, vehicle, config, keys, trust_center, previous, deadline);
+      new Problem(scene, guess, start, vehicle, config, keys, nominal_steps, refinement_keys,
+                  trust_center, previous, deadline);
   const auto assembly_end = PlanningClock::now();
   auto status = Ipopt::User_Requested_Stop;
   if (assembly_end < deadline) {

@@ -261,7 +261,8 @@ def case_panel(ax, result, columns):
     ax.tick_params(length=2.2, color="#9CA8B2", pad=2, labelcolor="#465768")
 
 
-def draw_page(results, rows, columns, size, label, budget, audit_path, require_alignment):
+def draw_page(results, rows, columns, size, label, budget, audit_path, require_alignment,
+              configuration=""):
     fig, axes = plt.subplots(rows, columns, figsize=size, squeeze=False)
     overview = columns == 4
     fig.subplots_adjust(left=0.074 if not overview else 0.051,
@@ -278,7 +279,7 @@ def draw_page(results, rows, columns, size, label, budget, audit_path, require_a
         Line2D([], [], color=START, marker="o", lw=0, ms=5.5, label="Start"),
         Line2D([], [], color=GOAL, marker="D", lw=0, ms=5.5, label="Goal"),
         Patch(facecolor=OBSTACLE, edgecolor="#9BA6B0", label="Obstacle"),
-        Line2D([], [], color=CONTACT, marker="x", lw=0, ms=6.8, label="First overlap detected"),
+        Line2D([], [], color=CONTACT, marker="x", lw=0, ms=6.8, label="First interpolated overlap"),
     ]
     fig.legend(handles=handles, ncols=6, loc="center",
                bbox_to_anchor=(0.52, 0.883 if not overview else 0.915),
@@ -289,7 +290,7 @@ def draw_page(results, rows, columns, size, label, budget, audit_path, require_a
              "Local rear-axle coordinates (m), with the start at the origin",
              fontsize=8, color="#526475")
     fig.text(0.971, 0.043 if not overview else 0.034,
-             f"First recorded run  /  {budget:g} s planning budget",
+             f"{configuration}First recorded run  /  {budget:g} s planning budget",
              fontsize=8, color="#526475", ha="right")
     fig.canvas.draw()
     if require_alignment is not None:
@@ -300,8 +301,8 @@ def draw_page(results, rows, columns, size, label, budget, audit_path, require_a
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
-    parser.add_argument("--mode", choices=("cumulative", "planner"), default="cumulative",
-                        help="Use planner for runs through the current ParkingPlanner entry point.")
+    parser.add_argument("--mode", choices=("cumulative", "planner", "adaptive_planner"),
+                        default="cumulative", help="Select the benchmark mode recorded in the CSV.")
     parser.add_argument("--budget", type=float, default=5.0,
                         help="Planning budget in seconds used for the figure label.")
     parser.add_argument("--output", type=Path, default=DEFAULT_SOURCE / "self_h_obca_cases")
@@ -316,20 +317,22 @@ def main():
         require_alignment = require_matplotlib_panel_alignment
         args.alignment_dir.mkdir(parents=True, exist_ok=True)
     results = read_results(args.source, args.mode)
+    configuration = "Adaptive mesh  /  " if args.mode == "adaptive_planner" else ""
     args.output.mkdir(parents=True, exist_ok=True)
     args.pdf.parent.mkdir(parents=True, exist_ok=True)
     write_results(results, args.output / "per_case.csv")
-    with PdfPages(args.pdf, metadata={"Title": "Self H-OBCA trajectories | TPCAP2022"}) as pdf:
+    title = f"Self H-OBCA {configuration}trajectories | TPCAP2022"
+    with PdfPages(args.pdf, metadata={"Title": title}) as pdf:
         for first in range(0, len(results), 4):
             alignment = args.alignment_dir / f"page_{first // 4 + 1}.json" if args.alignment_dir else None
             fig = draw_page(results[first:first + 4], 2, 2, (11.0, 8.4),
                             f"Cases {first + 1:02}-{first + 4:02}", args.budget,
-                            alignment, require_alignment)
+                            alignment, require_alignment, configuration)
             pdf.savefig(fig)
             plt.close(fig)
     alignment = args.alignment_dir / "overview.json" if args.alignment_dir else None
     fig = draw_page(results, 5, 4, (15.7, 16.8), "Cases 01-20", args.budget,
-                    alignment, require_alignment)
+                    alignment, require_alignment, configuration)
     fig.savefig(args.output / "trajectories_overview.svg")
     fig.savefig(args.output / "trajectories_overview.png", dpi=300)
     plt.close(fig)

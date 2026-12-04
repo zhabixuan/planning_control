@@ -24,6 +24,7 @@ bool IsPositiveSemidefinite(const Eigen::Matrix2d& weights) {
 
 TrajectoryOptimizerConfig TrajectoryOptimizerConfig::Cdc2018(ParkingManeuver maneuver) {
   TrajectoryOptimizerConfig config;
+  config.mesh_mode = MeshMode::Paper;
   config.reverse_speed_limit = 1.0;
   config.nominal_step = maneuver == ParkingManeuver::Reverse ? 0.6 : 0.9;
   return config;
@@ -53,7 +54,12 @@ TrajectoryOptimizer::TrajectoryOptimizer(VehicleParameters vehicle, TrajectoryOp
       !detail::Nonnegative(config_.screening_distance) ||
       !detail::Positive(config_.trust_translation) || !detail::Positive(config_.trust_heading) ||
       !detail::Nonnegative(config_.activation_distance) ||
-      !detail::Nonnegative(config_.propagation_time) || config_.max_sparse_rounds <= 0)
+      !detail::Nonnegative(config_.propagation_time) || config_.max_sparse_rounds <= 0 ||
+      !detail::Positive(config_.minimum_step) || config_.uniform_subdivisions == 0 ||
+      !detail::Nonnegative(config_.refinement_clearance_buffer) ||
+      (config_.mesh_mode != MeshMode::Paper &&
+       config_.minimum_step > config_.nominal_step / config_.uniform_subdivisions *
+                                  (1.0 + config_.time_variation)))
     throw std::invalid_argument("Invalid H-OBCA optimizer configuration");
   if (!IsPositiveSemidefinite(config_.input_weights) ||
       !IsPositiveSemidefinite(config_.input_rate_weights))
@@ -64,6 +70,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
                                                  const TrajectoryPoint& start,
                                                  const TrajectoryPoint& goal,
                                                  PlanningClock::time_point deadline) const {
+  const auto began = PlanningClock::now();
   deadline = CapPlanningDeadline(deadline);
   OptimizationResult result;
   if (PlanningClock::now() >= deadline) {
@@ -96,8 +103,11 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
       return result;
     }
   }
-  const auto warm = detail::BuildWarmStart(guide, start, goal, vehicle_, config_);
-  return detail::SolveWithObstacleConstraints(scene, warm, start, vehicle_, config_, deadline);
+  auto warm = detail::BuildWarmStart(guide, start, goal, vehicle_, config_);
+  result = detail::SolveOnMesh(scene, std::move(warm), start, goal, vehicle_, config_, deadline);
+  if (result.success && result.replay.success)
+    result.first_delivery_seconds = std::chrono::duration<double>(PlanningClock::now() - began).count();
+  return result;
 }
 
 }  // namespace planning_control::self_h_obca

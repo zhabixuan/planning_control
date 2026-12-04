@@ -1,6 +1,7 @@
 #include "planning_control/self_h_obca/replay.hpp"
 
 #include "geometry.hpp"
+#include "held_bicycle.hpp"
 #include "validation.hpp"
 
 namespace planning_control::self_h_obca {
@@ -14,15 +15,6 @@ struct Sample {
   double position_error = 0.0;
   double heading_error = 0.0;
 };
-
-Pose2d ExactAdvance(Pose2d p, double distance, double curvature) {
-  const double half_turn = 0.5 * curvature * distance;
-  const double sinc = std::abs(half_turn) < 1e-6
-      ? 1.0 - half_turn * half_turn / 6.0 : std::sin(half_turn) / half_turn;
-  return {p.x + distance * sinc * std::cos(p.theta + half_turn),
-          p.y + distance * sinc * std::sin(p.theta + half_turn),
-          p.theta + 2.0 * half_turn};
-}
 
 struct Segment {
   Sample origin;
@@ -38,8 +30,13 @@ struct Segment {
     if (rate == 0.0) {
       auto p = origin;
       const auto distance = t * (speed + 0.5 * t * acceleration);
-      p.pose = ExactAdvance(p.pose, distance, curvature(0.0));
-      p.position_error += std::abs(distance) * p.heading_error;
+      const double turn = distance * curvature(0.0);
+      const double scale = 1.0 + std::abs(p.pose.x) + std::abs(p.pose.y) +
+                           std::abs(p.pose.theta) + std::abs(distance) * (1.0 + std::abs(turn));
+      const double rounding = 128.0 * std::numeric_limits<double>::epsilon() * scale;
+      p.pose = detail::AdvanceHeldBicycle(p.pose, distance, curvature(0.0));
+      p.position_error += std::abs(distance) * p.heading_error + rounding;
+      p.heading_error += rounding;
       return p;
     }
 
@@ -72,43 +69,200 @@ struct Segment {
   }
 };
 
+// Any separating projection gives a distance lower bound, even when its axis
+// is not the closest-point direction. Accumulate projected coordinates in long
+// double and pad both projections relative to their world-coordinate scale.
+template <class Body>
+double ProjectionLower(const Body& body, const ConvexObstacle& obstacle) {
+  long double lower = 0.0L;
+  const auto& polygon = obstacle.polygonBoundary();
+  const auto test = [&](const Point& axis, double offset, bool one_sided) {
+    const long double x = axis.x(), y = axis.y(), norm = std::hypot(x, y);
+    if (!(norm > 0.0L) || !std::isfinite(norm)) return;
+    long double body_min = std::numeric_limits<long double>::infinity(), body_max = -body_min;
+    long double scale = 1.0L + std::abs(offset);
+    const auto project = [&](const Point& p) {
+      const long double px = x * p.x(), py = y * p.y();
+      scale = std::max(scale, std::abs(px) + std::abs(py));
+      return px + py;
+    };
+    for (const auto& p : body) {
+      const auto value = project(p);
+      body_min = std::min(body_min, value);
+      body_max = std::max(body_max, value);
+    }
+    long double gap = body_min - offset;
+    if (!one_sided) {
+      long double obstacle_min = std::numeric_limits<long double>::infinity();
+      long double obstacle_max = -obstacle_min;
+      for (const auto& p : polygon) {
+        const auto value = project(p);
+        obstacle_min = std::min(obstacle_min, value);
+        obstacle_max = std::max(obstacle_max, value);
+      }
+      gap = std::max(body_min - obstacle_max, obstacle_min - body_max);
+    }
+    if (std::isfinite(scale)) {
+      const long double padding = 128 * std::numeric_limits<double>::epsilon() * scale;
+      lower = std::max(lower, (gap - padding) / norm);
+    }
+  };
+  for (const auto& face : obstacle.faces()) test(face.normal, face.offset, polygon.empty());
+  if (!polygon.empty()) {
+    for (std::size_t i = 0; i < 2; ++i) {
+      const Point edge = body[i + 1] - body[i];
+      test(Point(edge.y(), -edge.x()), 0.0, false);
+    }
+  }
+  return static_cast<double>(lower);
+}
+
 class SweepCheck {
  public:
   SweepCheck(const Scene& scene, const VehicleParameters& vehicle, double required,
              PlanningClock::time_point deadline, ReplayReport& report)
-      : index_(scene), vehicle_(vehicle), radius_(detail::VehicleRadius(vehicle)),
+      : scene_(scene), index_(scene), vehicle_(vehicle), radius_(detail::VehicleRadius(vehicle)),
         required_(required), deadline_(deadline), report_(report) {}
 
-  double separation(const Sample& sample) const {
-    return index_.clearance(detail::VehicleRectangle(sample.pose, vehicle_));
+  void inspect(const Segment& motion, double duration, std::size_t interval, double time) {
+    const auto first = sampleAt(motion.origin, 0.0, interval, time);
+    const auto last = sampleAt(motion.at(duration), 0.0, interval, time + duration);
+    if (first.status == SweepStatus::Collision) add(first);
+    else if (last.status == SweepStatus::Collision) add(last);
+    else {
+      auto result = check(motion, 0.0, duration, interval, time, 0);
+      if (result.status == SweepStatus::Clear && first.status != SweepStatus::Clear) result = first;
+      if (result.status == SweepStatus::Clear && last.status != SweepStatus::Clear) result = last;
+      if (result.status != SweepStatus::Clear) add(result);
+    }
   }
 
-  SweepStatus check(const Segment& motion, double a, double b, double speed_bound, int depth = 0) {
-    if (PlanningClock::now() >= deadline_) {
-      report_.timed_out = true;
-      return SweepStatus::Uncertified;
-    }
-    const double mid = 0.5 * (a + b);
-    const auto sample = motion.at(mid);
-    const double distance = separation(sample);
-    const double integration_error = sample.position_error + radius_ * sample.heading_error;
-    if (distance + integration_error <= required_ + kContactTolerance)
-      return integration_error <= kContactTolerance ? SweepStatus::Collision : SweepStatus::Uncertified;
-
-    const double curvature = std::max(std::abs(motion.curvature(a)), std::abs(motion.curvature(b)));
-    const double motion_bound = 0.5 * (b - a) * speed_bound * (1.0 + radius_ * curvature);
-    const double lower = distance - integration_error - motion_bound;
-    if (lower > required_ + kContactTolerance) {
-      report_.minimum_clearance_lower_bound = std::min(report_.minimum_clearance_lower_bound, lower);
-      return SweepStatus::Clear;
-    }
-    if (depth == 16 || distance <= required_ + integration_error + kContactTolerance)
-      return SweepStatus::Uncertified;
-    const auto left = check(motion, a, mid, speed_bound, depth + 1);
-    return left == SweepStatus::Clear ? check(motion, mid, b, speed_bound, depth + 1) : left;
+  void inspectStationary(const Sample& sample) {
+    const auto result = sampleAt(sample, 0.0, 0, 0.0);
+    if (result.status != SweepStatus::Clear) add(result);
   }
 
  private:
+  void add(const SweepWitness& witness) {
+    if (report_.sweep == SweepStatus::Clear || witness.status == SweepStatus::Collision)
+      report_.sweep = witness.status;
+    report_.witnesses.push_back(witness);
+  }
+
+  SweepWitness sampleAt(const Sample& sample, double motion, std::size_t interval, double time) {
+    constexpr auto unknown = std::numeric_limits<std::size_t>::max();
+    SweepWitness result{interval, unknown, time, std::numeric_limits<double>::infinity(),
+                        SweepStatus::Clear};
+    const double integration = sample.position_error + radius_ * sample.heading_error;
+    const double padding = kContactTolerance + 128.0 * std::numeric_limits<double>::epsilon() *
+        (1.0 + std::abs(sample.pose.x) + std::abs(sample.pose.y) + radius_ + motion);
+    const double threshold = required_ + motion + integration + padding;
+    if (!std::isfinite(threshold) || !detail::FinitePose(sample.pose)) {
+      result.status = SweepStatus::Uncertified;
+      return result;
+    }
+    const auto body = detail::VehicleRectangle(sample.pose, vehicle_);
+    // Axes in the spatial index provide a separate lower bound for excluded boxes.
+    const double radius = std::max(1.0, 2.0 * threshold);
+    double lower = radius - padding;
+    index_.nearby(body, radius, [&](std::size_t j) {
+      const auto& obstacle = scene_.obstacles()[j];
+      const double bound = ProjectionLower(body, obstacle);
+      lower = std::min(lower, bound);
+      if (bound > threshold || result.status == SweepStatus::Collision) return;
+      const double distance = detail::Clearance(body, obstacle);
+      if (!std::isfinite(distance) || distance >= result.clearance) return;
+      result.obstacle = j;
+      result.clearance = distance;
+      result.status = distance + integration <= required_ + kContactTolerance
+          ? SweepStatus::Collision : SweepStatus::Uncertified;
+    });
+    const double clearance = lower - motion - integration - padding;
+    if (clearance > required_) {
+      result.status = SweepStatus::Clear;
+      if (motion > 0.0)
+        report_.minimum_clearance_lower_bound = std::min(report_.minimum_clearance_lower_bound,
+                                                         clearance);
+    } else if (result.status == SweepStatus::Clear) {
+      result.status = SweepStatus::Uncertified;
+    }
+    return result;
+  }
+
+  double arcHullClearance(const Segment& segment, double a, double b) {
+    // With held steering, every corner is a differentiable function of signed
+    // travel s. Its chord error is at most max |corner''(s)| * delta_s^2 / 8.
+    const auto distance = [&](double t) { return t * (segment.speed + 0.5 * t * segment.acceleration); };
+    double first = a, last = b;
+    if (segment.acceleration != 0.0) {
+      const double zero = -segment.speed / segment.acceleration;
+      if (zero > a && zero < b) {
+        if (std::abs(distance(zero) - distance(a)) > std::abs(distance(zero) - distance(b)))
+          last = zero;
+        else
+          first = zero;
+      }
+    }
+    const auto left = segment.at(first), right = segment.at(last);
+    if (!detail::FinitePose(left.pose) || !detail::FinitePose(right.pose)) return 0.0;
+    const auto left_body = detail::VehicleRectangle(left.pose, vehicle_);
+    const auto right_body = detail::VehicleRectangle(right.pose, vehicle_);
+    std::array<Point, 8> hull;
+    std::copy(left_body.begin(), left_body.end(), hull.begin());
+    std::copy(right_body.begin(), right_body.end(), hull.begin() + left_body.size());
+    const double travel = std::abs(distance(last) - distance(first));
+    const double curvature = std::abs(segment.curvature(a));
+    const double uncertainty = std::max(left.position_error + radius_ * left.heading_error,
+                                        right.position_error + radius_ * right.heading_error);
+    const double pad = kContactTolerance + 128.0 * std::numeric_limits<double>::epsilon() *
+        (1.0 + left.pose.x * left.pose.x + left.pose.y * left.pose.y + travel * travel + radius_);
+    const double error = curvature * (1.0 + radius_ * curvature) * travel * travel / 8.0 +
+                         uncertainty + pad;
+    const double query = travel * (1.0 + radius_ * curvature) + error + required_ + 0.1;
+    if (!std::isfinite(query)) return 0.0;
+    double minimum = required_ + 0.1;
+    index_.nearby(left_body, query, [&](std::size_t j) {
+      minimum = std::min(minimum, ProjectionLower(hull, scene_.obstacles()[j]) - error);
+    });
+    return minimum;
+  }
+
+  SweepWitness check(const Segment& segment, double a, double b, std::size_t interval,
+                     double time, int depth) {
+    const double mid = 0.5 * (a + b);
+    if (PlanningClock::now() >= deadline_) {
+      report_.timed_out = true;
+      return {interval, std::numeric_limits<std::size_t>::max(), time + mid,
+              std::numeric_limits<double>::infinity(), SweepStatus::Uncertified};
+    }
+    const double curvature = std::max(std::abs(segment.curvature(a)), std::abs(segment.curvature(b)));
+    const double arc = std::max(detail::HeldArcLength(segment.speed, segment.acceleration, a, mid),
+                                detail::HeldArcLength(segment.speed, segment.acceleration, mid, b));
+    const double bound = arc * (1.0 + radius_ * curvature);
+    auto result = sampleAt(segment.at(mid), bound, interval, time + mid);
+    if (result.status != SweepStatus::Uncertified)
+      return result;
+    if (segment.rate == 0.0) {
+      const double lower = arcHullClearance(segment, a, b);
+      if (lower > required_) {
+        report_.minimum_clearance_lower_bound = std::min(report_.minimum_clearance_lower_bound, lower);
+        result.status = SweepStatus::Clear;
+        return result;
+      }
+    }
+    // Once a pose itself is unresolved, subdivision cannot certify the whole
+    // interval. Keep that witness for feedback instead of expanding both trees.
+    if (depth == 16 || result.clearance <= required_ + kContactTolerance) return result;
+    ++report_.subdivisions;
+    const auto left = check(segment, a, mid, interval, time, depth + 1);
+    if (left.status == SweepStatus::Collision || report_.timed_out) return left;
+    const auto right = check(segment, mid, b, interval, time, depth + 1);
+    if (right.status == SweepStatus::Collision || left.status == SweepStatus::Clear) return right;
+    if (right.status == SweepStatus::Clear || left.clearance <= right.clearance) return left;
+    return right;
+  }
+
+  const Scene& scene_;
   detail::ObstacleIndex index_;
   const VehicleParameters& vehicle_;
   double radius_, required_;
@@ -143,11 +297,13 @@ ReplayReport VerifyReplay(const Scene& scene, const Trajectory& trajectory,
   if (integrated &&
       (!std::isfinite(first.phi) || std::abs(first.phi - start.phi) > kLimitTolerance)) return report;
   SweepCheck sweep(scene, vehicle, clearance, deadline, report);
-  Sample sample{start.pose()};
-  report.sweep = sweep.separation(sample) > clearance + kContactTolerance
-      ? SweepStatus::Clear : SweepStatus::Collision;
+  Sample sample{{start.x, start.y, std::remainder(start.theta, 2.0 * kPi)}};
+  if (!detail::Positive(vehicle.wheelbase) || !detail::Positive(vehicle.max_steering) ||
+      vehicle.max_steering >= kPi / 2.0) return report;
+  report.sweep = SweepStatus::Clear;
+  if (trajectory.size() == 1) sweep.inspectStationary(sample);
   report.limits_satisfied = true;
-  double speed = start.v, steer = start.phi;
+  double speed = start.v, steer = start.phi, previous_step = 0.0;
   for (std::size_t k = 0; k + 1 < trajectory.size(); ++k) {
     if (PlanningClock::now() >= deadline) {
       report.timed_out = true;
@@ -161,7 +317,10 @@ ReplayReport VerifyReplay(const Scene& scene, const Trajectory& trajectory,
       report.limits_satisfied = false;
       return report;
     }
-    const double rate = integrated ? p.omega : (p.phi - steer) / step;
+    const double elapsed = k > 0 && steering == SteeringReplay::HeldCommandPreviousStep
+        ? previous_step : step;
+    const double rate = integrated ? p.omega : (p.phi - steer) / elapsed;
+    previous_step = step;
     const double command = integrated ? steer : p.phi;
     const double next_steer = integrated ? steer + rate * step : p.phi;
     const double next_speed = speed + p.a * step;
@@ -187,14 +346,17 @@ ReplayReport VerifyReplay(const Scene& scene, const Trajectory& trajectory,
       const Segment motion{sample, speed + p.a * j * h, p.a,
                            command + (integrated ? rate * j * h : 0.0),
                            integrated ? rate : 0.0, vehicle.wheelbase};
-      if (report.sweep == SweepStatus::Clear)
-        report.sweep = sweep.check(motion, 0.0, h, motion.maxSpeed(h));
+      sweep.inspect(motion, h, k, p.t + j * h);
+      if (report.timed_out) return report;
       sample = motion.at(h);
     }
     speed = next_speed;
     steer = next_steer;
     report.maximum_position_deviation = std::max(report.maximum_position_deviation,
         std::hypot(sample.pose.x - q.x, sample.pose.y - q.y) + sample.position_error);
+    report.maximum_heading_deviation = std::max(report.maximum_heading_deviation,
+        angle_difference(sample.pose.theta, q.theta) + sample.heading_error);
+    report.maximum_speed_deviation = std::max(report.maximum_speed_deviation, std::abs(speed - q.v));
   }
   report.terminal_position_error =
       std::hypot(sample.pose.x - goal.x, sample.pose.y - goal.y) + sample.position_error;

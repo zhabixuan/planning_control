@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the paired TPCAP2022 improvement-1 experiment with a single CPU."""
+"""Run the Self H-OBCA TPCAP2022 benchmark with a single CPU."""
 import argparse
 import csv
 import os
@@ -15,6 +15,11 @@ FIELDS = (
     "swept_lower_m replay_deviation_m maneuver_s probe_full probe_v2p tp_overlaps tp_constraints tp_stages"
 ).split()
 PLANNER_FIELDS = [*FIELDS, "resampled_retry"]
+MESH_FIELDS = FIELDS + (
+    "initial_knots final_knots refinement_rounds sweep_subdivisions collision_intervals "
+    "uncertified_intervals first_delivery_s replay_heading_deviation replay_speed_deviation "
+    "initial_witnesses message"
+).split()
 ROUND_FIELDS = (
     "round active_pairs reference_conflicts geometric_duals jacobian_nnz hessian_nnz "
     "assembly_s ipopt_s status fallback"
@@ -28,7 +33,8 @@ def parse_args():
     parser.add_argument("--budget", type=float, default=5.0)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
-    parser.add_argument("--group", choices=["all", "official", "planner", "stress", "stress_holdout", "thin", "angles"], default="all")
+    parser.add_argument("--group", choices=["all", "official", "planner", "adaptive_planner",
+                                           "stress", "stress_holdout", "thin", "angles"], default="all")
     parser.add_argument("--acceptance", action="store_true",
                         help="Use the production planner for the paired improvement-1 checks.")
     limits = parser.add_mutually_exclusive_group()
@@ -51,9 +57,9 @@ def parse_args():
 def experiments(group, acceptance=False):
     candidate = "planner" if acceptance else "cumulative"
     obca = ("a0", "full", "fixed", candidate)
-    if group == "planner":
+    if group in ("planner", "adaptive_planner"):
         for i in range(1, 21):
-            yield "official", DATA / f"Case{i}.csv", 0, 0, ("planner",)
+            yield "official", DATA / f"Case{i}.csv", 0, 0, (group,)
     if group in ("all", "official"):
         for i in range(1, 21):
             methods = (*obca, "tpckc")
@@ -86,8 +92,14 @@ def run_one(args, env, group, case, remote, layout, run, mode):
         cmd.append("--cdc2018-limits")
     if args.tpcap_competition_limits:
         cmd.append("--tpcap-competition-limits")
-    if args.trajectories and run == 0:
+    clearance = getattr(args, "clearance", 0.0)
+    if clearance:
+        cmd.append(f"--clearance={clearance}")
+    every_run = getattr(args, "export_every_run", False)
+    if args.trajectories and (run == 0 or every_run):
         directory = args.output / "trajectories" / group
+        if every_run:
+            directory /= f"run{run}"
         directory.mkdir(parents=True, exist_ok=True)
         cmd.append(str(directory / f"{Path(case).stem}_{remote}_{layout}_{mode}.csv"))
     # Allow time to unwind after the shared planning deadline.
@@ -108,7 +120,10 @@ def run_one(args, env, group, case, remote, layout, run, mode):
     if start is None:
         raise RuntimeError(f"No benchmark result for {cmd}: {proc.stdout}")
     result, *rounds = content[start:]
-    fields = PLANNER_FIELDS if mode == "planner" else FIELDS
+    if mode.startswith("mesh_"):
+        fields = MESH_FIELDS
+    else:
+        fields = PLANNER_FIELDS if mode in ("planner", "adaptive_planner") else FIELDS
     if len(result) != len(fields) or any(len(r) != len(ROUND_FIELDS) for r in rounds):
         raise RuntimeError(f"Unexpected benchmark output for {cmd}")
     row = dict(zip(fields, result))
@@ -124,7 +139,8 @@ def main():
     attempts_path = args.output / "attempts.csv"
     rounds_path = args.output / "rounds.csv"
     key_fields = ["group", *FIELDS[:5]]
-    header = ["group", *(PLANNER_FIELDS if args.group == "planner" or args.acceptance else FIELDS)]
+    planner_group = args.group in ("planner", "adaptive_planner")
+    header = ["group", *(PLANNER_FIELDS if planner_group or args.acceptance else FIELDS)]
     completed = set()
     if args.resume:
         with attempts_path.open(newline="") as stream:

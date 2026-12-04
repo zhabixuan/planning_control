@@ -47,7 +47,7 @@ Provide obstacles as convex polygons or intersections of half-planes of the form
 
 Hard distance modes default to `ObstacleConstraintMode::Cumulative`. The optimizer seeds nearby knot–obstacle pairs from the guide, solves with the original full-rectangle OBCA block for each selected pair, and checks the full scene at every solved knot. Missing pairs near a violation are added over a time window, with the active set retained through retries. `Full` provides the dense-in-obstacle-pairs comparison. `FixedDistance` applies one initial screening pass and still checks every knot. Minimum-penetration mode uses every pair to preserve the sum of penetration slacks.
 
-`OptimizationResult::obstacle_rounds` reports pair counts, dual variables, sparsity, timing and full-set fallbacks. The native hard-mode result covers feasibility at optimization knots. Use `VerifyReplay` in `planning_control/self_h_obca/replay.hpp` to certify the continuous trajectory under held steering and acceleration commands.
+`OptimizationResult::obstacle_rounds` reports pair counts, dual variables, sparsity, timing and full-set fallbacks.
 
 When a hard cumulative solve fails after entering IPOPT, `ParkingPlanner` can retry once with a smaller guide downsampling stride and the same sampling-time bounds. Both attempts share the caller's deadline. `ParkingPlan::retried_with_denser_guide` records the retry, and `optimized` reports the recovered result if it passed the native checks. The low-level optimizer continues to solve on the caller's configured grid. Run the validation script with `--group planner` to benchmark the planner entry point with this recovery enabled.
 
@@ -60,6 +60,14 @@ python3 examples/run_self_h_obca_validation.py --group planner --budget 15 \
 ```
 
 See the [default planner benchmark](../../docs/self_h_obca_tpcap2022_default15.md) and the [constraint screening validation](../../docs/self_h_obca_improvement1_tpcap2022_results.md) for the two experiment configurations and results.
+
+## Continuous sweep and local mesh refinement
+
+The default hard-mode optimizer uses `MeshMode::Adaptive`. It solves on a uniform coarse grid with exact held-steering, held-acceleration bicycle dynamics. If continuous whole-vehicle replay finds a collision or cannot certify an interval, the optimizer inserts a knot into that interval, activates full-vehicle OBCA constraints for the offending convex piece and solves again. Refined intervals have individual durations. Read each duration from adjacent timestamps and use the preceding interval for steering command differences after the first knot. The first command uses the first interval. Adaptive success requires whole-trajectory certification, consistency with the optimized knots, and terminal and control checks.
+
+`MeshMode::Fixed` retains the exact bicycle dynamics on a fixed uniform mesh. `MeshMode::Diagnose` attaches a replay report to the fixed-grid result. In these modes check `VerifyReplay(..., SteeringReplay::HeldCommandPreviousStep)` or the attached `replay.success` before execution. `MeshMode::Paper` preserves the original CDC and TCST discretizations used by the paper configuration factories. The legacy `--group planner` benchmark above uses that setting to reproduce the earlier constraint-screening experiment.
+
+See the [TPCAP2022 mesh refinement validation](../../docs/self_h_obca_improvement3_tpcap2022_results.md) for the comparison and reproduction commands.
 
 ## Original paper regression
 

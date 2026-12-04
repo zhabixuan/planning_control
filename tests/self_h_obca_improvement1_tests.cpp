@@ -72,6 +72,7 @@ void CheckModesAndDeadline() {
                            hobca::ObstacleConstraintMode::Cumulative}) {
     hobca::TrajectoryOptimizerConfig config;
     config.obstacle_mode = mode;
+    config.mesh_mode = hobca::MeshMode::Paper;
     const auto optimized = hobca::TrajectoryOptimizer(vehicle, config).optimize(scene, guide, start, goal);
     Require(optimized.success && optimized.collision_free_at_knots && optimized.obstacle_rounds.size() == 1,
             "Every obstacle mode should solve the straight fixture in one round");

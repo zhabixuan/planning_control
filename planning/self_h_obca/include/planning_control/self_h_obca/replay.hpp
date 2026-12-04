@@ -4,8 +4,16 @@
 
 namespace planning_control::self_h_obca {
 
-enum class SteeringReplay { HeldCommand, IntegratedSteeringRate };
+enum class SteeringReplay { HeldCommand, HeldCommandPreviousStep, IntegratedSteeringRate };
 enum class SweepStatus { Clear, Collision, Uncertified, NotChecked };
+
+struct SweepWitness {
+  std::size_t interval;
+  std::size_t obstacle;  // Index of the convex piece in Scene.
+  double time;
+  double clearance;
+  SweepStatus status;
+};
 
 struct ReplayReport {
   bool success = false;
@@ -17,6 +25,10 @@ struct ReplayReport {
   double terminal_heading_error = kInfinity;
   double terminal_speed_error = kInfinity;
   double maximum_position_deviation = 0.0;
+  double maximum_heading_deviation = 0.0;
+  double maximum_speed_deviation = 0.0;
+  std::size_t subdivisions = 0;
+  std::vector<SweepWitness> witnesses;
 };
 
 // Continuous bicycle replay starts at the supplied task start. The sweep check

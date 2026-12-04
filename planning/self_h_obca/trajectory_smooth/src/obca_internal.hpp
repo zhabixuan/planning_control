@@ -39,12 +39,20 @@ Trajectory BuildWarmStart(const PlanResult& guide, const TrajectoryPoint& start,
 NlpResult SolveObca(const Scene& scene, const Trajectory& guess,
                     const TrajectoryPoint& start, const VehicleParameters& vehicle,
                     const TrajectoryOptimizerConfig& config, const ObstacleKeys& keys,
+                    const std::vector<double>& nominal_steps, const ObstacleKeys& refinement_keys,
                     const Trajectory* trust_center, const NlpWarmStart* previous,
                     PlanningClock::time_point deadline);
 
 OptimizationResult SolveWithObstacleConstraints(
     const Scene& scene, const Trajectory& warm, const TrajectoryPoint& start,
     const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
+    const std::vector<double>& nominal_steps, const ObstacleKeys& required_keys,
+    ObstacleKeys& active,
     PlanningClock::time_point deadline);
+
+OptimizationResult SolveOnMesh(const Scene& scene, Trajectory warm, const TrajectoryPoint& start,
+                               const TrajectoryPoint& goal, const VehicleParameters& vehicle,
+                               const TrajectoryOptimizerConfig& config,
+                               PlanningClock::time_point deadline);
 
 }  // namespace planning_control::self_h_obca::detail

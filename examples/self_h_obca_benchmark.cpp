@@ -171,10 +171,10 @@ const char* SweepName(h::SweepStatus status) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (argc < 8 || argc > 10) {
+  if (argc < 8 || argc > 11) {
     std::cerr << "Usage: self_h_obca_benchmark MODE CASE.csv|openN|thinN SECONDS REMOTE LAYOUT RUN "
                  "GROUP [--cdc2018-limits|--tpcap-competition-limits] "
-                 "[TRAJECTORY.csv]\n";
+                 "[--clearance=METRES] [TRAJECTORY.csv]\n";
     return 2;
   }
   const std::string mode = argv[1], name = argv[2];
@@ -185,7 +185,7 @@ int main(int argc, char** argv) try {
   if (remote < 0) throw std::invalid_argument("Invalid remote obstacle count");
   VehicleParameters vehicle;
   bool vehicle_limits_selected = false;
-  bool competition_limits = false;
+  double clearance = 0.0;
   double reverse_speed_limit =
       h::TrajectoryOptimizerConfig::Cdc2018(h::ParkingManeuver::Reverse).reverse_speed_limit;
   int next_argument = 8;
@@ -195,7 +195,6 @@ int main(int argc, char** argv) try {
       if (vehicle_limits_selected) throw std::invalid_argument("Select only one vehicle limit profile");
       vehicle_limits_selected = true;
       if (option == "--tpcap-competition-limits") {
-        competition_limits = true;
         vehicle = WithTpcapCompetitionLimits();
         reverse_speed_limit = vehicle.max_velocity;
       } else {
@@ -205,6 +204,10 @@ int main(int argc, char** argv) try {
         vehicle.max_steering = limits.max_steering;
         vehicle.max_steering_rate = limits.max_steering_rate;
       }
+    } else if (option.rfind("--clearance=", 0) == 0) {
+      clearance = std::stod(option.substr(12));
+      if (!std::isfinite(clearance) || clearance < 0.0)
+        throw std::invalid_argument("Invalid nominal clearance");
     } else {
       throw std::invalid_argument("Unknown benchmark option: " + option);
     }
@@ -225,7 +228,14 @@ int main(int argc, char** argv) try {
   const tp::Scene decomposed(task.bounds, task.polygons);
   const h::Scene scene(task.bounds, Convert<h::ConvexObstacle>(decomposed));
   const bool tpckc = mode == "tpckc" || mode == "tpckc_probe";
-  const bool probe = mode == "cumulative_probe" || mode == "tpckc_probe";
+  const bool mesh_full = mode == "mesh_diagnose_full" || mode == "mesh_adaptive_full";
+  const bool mesh_probe = mode == "mesh_adaptive_probe";
+  const bool probe = mode == "cumulative_probe" || mode == "tpckc_probe" || mesh_probe;
+  const bool adaptive_planner = mode == "adaptive_planner";
+  const bool planner_mode = mode == "planner" || adaptive_planner;
+  const bool adaptive_mesh = mode == "mesh_adaptive" || mode == "mesh_adaptive_full" || mesh_probe;
+  const bool diagnose_mesh = mode == "mesh_diagnose" || mode == "mesh_diagnose_full";
+  const bool mesh = mode == "mesh_coarse" || mode == "mesh_fine" || adaptive_mesh || diagnose_mesh;
   std::optional<a0::Scene> baseline;
   if (mode == "a0")
     baseline.emplace(task.bounds, Convert<a0::ConvexObstacle>(decomposed));
@@ -234,11 +244,12 @@ int main(int argc, char** argv) try {
   PlanResult coarse;
   h::OptimizationResult result;
   bool resampled_retry = false;
-  if (mode == "planner") {
+  if (planner_mode) {
     h::TrajectoryOptimizerConfig config;
     config.reverse_speed_limit = reverse_speed_limit;
-    const auto planner = competition_limits ? h::ParkingPlanner{}
-                                            : h::ParkingPlanner(vehicle, {}, config);
+    config.minimum_clearance = clearance;
+    if (!adaptive_planner) config.mesh_mode = h::MeshMode::Paper;
+    const h::ParkingPlanner planner(vehicle, {}, config);
     auto plan = planner.plan(scene, task.start, task.goal, deadline);
     searched = loaded + std::chrono::duration_cast<PlanningClock::duration>(
         std::chrono::duration<double>(plan.search_seconds));
@@ -269,7 +280,7 @@ int main(int argc, char** argv) try {
   }
 
   std::size_t tp_overlaps = 0, tp_constraints = 0, tp_stages = 0;
-  if (mode != "planner" && coarse.success && PlanningClock::now() < deadline) {
+  if (!planner_mode && coarse.success && PlanningClock::now() < deadline) {
     if (baseline) {
       a0::TrajectoryOptimizerConfig config;
       config.reverse_speed_limit = reverse_speed_limit;
@@ -292,7 +303,15 @@ int main(int argc, char** argv) try {
     } else {
       h::TrajectoryOptimizerConfig config;
       config.reverse_speed_limit = reverse_speed_limit;
-      if (mode == "full") config.obstacle_mode = h::ObstacleConstraintMode::Full;
+      config.mesh_mode = h::MeshMode::Paper;
+      config.minimum_clearance = clearance;
+      if (mesh) {
+        if (adaptive_mesh) config.mesh_mode = h::MeshMode::Adaptive;
+        else if (diagnose_mesh) config.mesh_mode = h::MeshMode::Diagnose;
+        else config.mesh_mode = h::MeshMode::Fixed;
+        if (mode == "mesh_fine") config.uniform_subdivisions = 2;
+        if (mesh_full) config.obstacle_mode = h::ObstacleConstraintMode::Full;
+      } else if (mode == "full") config.obstacle_mode = h::ObstacleConstraintMode::Full;
       else if (mode == "fixed") config.obstacle_mode = h::ObstacleConstraintMode::FixedDistance;
       else if (mode != "cumulative" && mode != "cumulative_probe")
         throw std::invalid_argument("Unknown solver mode");
@@ -301,11 +320,16 @@ int main(int argc, char** argv) try {
     }
   }
   const auto solved_at = PlanningClock::now();
-  const auto replay = h::VerifyReplay(scene, result.trajectory, task.start, task.goal, vehicle,
-      reverse_speed_limit,
-      tpckc ? h::SteeringReplay::IntegratedSteeringRate : h::SteeringReplay::HeldCommand,
-      0.0, deadline);
+  const auto replay = adaptive_planner || adaptive_mesh || diagnose_mesh
+      ? result.replay : h::VerifyReplay(scene, result.trajectory, task.start, task.goal, vehicle,
+          reverse_speed_limit,
+          mesh ? h::SteeringReplay::HeldCommandPreviousStep :
+              (tpckc ? h::SteeringReplay::IntegratedSteeringRate : h::SteeringReplay::HeldCommand),
+          clearance, deadline);
   const auto ended = PlanningClock::now();
+  const bool consistent = !mesh || std::max({replay.maximum_position_deviation,
+      replay.maximum_heading_deviation, replay.maximum_speed_deviation}) <= 1e-4;
+  const bool strict = result.success && replay.success && consistent && ended <= deadline;
   if (trajectory_file) WriteTrajectory(trajectory_file, coarse, result.trajectory);
   std::size_t peak = 0, fallbacks = 0;
   for (const auto& round : result.obstacle_rounds) {
@@ -316,7 +340,7 @@ int main(int argc, char** argv) try {
   std::cout << std::setprecision(12)
     << (pos == std::string::npos ? name : name.substr(pos + 1)) << ',' << remote << ',' << layout
     << ',' << run << ',' << mode << ',' << coarse.success << ',' << result.success << ','
-    << result.collision_free_at_knots << ',' << (result.success && replay.success && ended <= deadline)
+    << result.collision_free_at_knots << ',' << strict
     << ',' << (ended > deadline || replay.timed_out) << ',' << SweepName(replay.sweep)
     << ',' << replay.limits_satisfied << ',' << coarse.expanded_nodes << ',' << coarse.path.size()
     << ',' << scene.obstacles().size() << ',' << result.full_obstacle_pairs << ',' << peak << ','
@@ -330,7 +354,22 @@ int main(int argc, char** argv) try {
     << replay.maximum_position_deviation << ',' << result.final_time << ','
     << probe_full << ',' << probe_v2p << ',' << tp_overlaps << ',' << tp_constraints << ','
     << tp_stages;
-  if (mode == "planner") std::cout << ',' << resampled_retry;
+  if (planner_mode) std::cout << ',' << resampled_retry;
+  if (mesh) {
+    const bool online = adaptive_mesh || diagnose_mesh;
+    const auto& initial = online ? result.initial_witnesses : replay.witnesses;
+    std::cout << ',' << result.initial_knots << ',' << result.final_knots << ','
+      << result.refinement_rounds << ',' << (online ? result.sweep_subdivisions : replay.subdivisions)
+      << ',' << (online ? result.collision_intervals : std::count_if(initial.begin(), initial.end(),
+          [](const auto& w) { return w.status == h::SweepStatus::Collision; }))
+      << ',' << (online ? result.uncertified_intervals : std::count_if(initial.begin(), initial.end(),
+          [](const auto& w) { return w.status == h::SweepStatus::Uncertified; }))
+      << ',' << (strict ? Seconds(began, ended) : -1.0)
+      << ',' << replay.maximum_heading_deviation << ',' << replay.maximum_speed_deviation << ',';
+    for (const auto& w : initial)
+      std::cout << w.interval << ':' << w.obstacle << ':' << w.time << ':' << SweepName(w.status) << '|';
+    std::cout << ',' << result.message;
+  }
   std::cout << '\n';
   for (std::size_t i = 0; i < result.obstacle_rounds.size(); ++i) {
     const auto& round = result.obstacle_rounds[i];

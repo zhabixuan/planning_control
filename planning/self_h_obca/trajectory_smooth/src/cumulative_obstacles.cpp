@@ -99,6 +99,8 @@ void Propagate(const ObstacleKeys& neighbors, const Trajectory& trajectory, doub
 OptimizationResult SolveWithObstacleConstraints(
     const Scene& scene, const Trajectory& warm, const TrajectoryPoint& start,
     const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
+    const std::vector<double>& nominal_steps, const ObstacleKeys& required_keys,
+    ObstacleKeys& active,
     PlanningClock::time_point deadline) {
   const auto began = PlanningClock::now();
   const ObstacleIndex index(scene);
@@ -111,7 +113,7 @@ OptimizationResult SolveWithObstacleConstraints(
 
   const std::size_t full_count = (warm.size() - 1) * scene.obstacles().size();
   bool fallback = false;
-  ObstacleKeys active;
+  active.insert(required_keys.begin(), required_keys.end());
   Trajectory guess = warm;
   NlpWarmStart previous;
   double screening_seconds = 0.0, check_seconds = 0.0;
@@ -145,7 +147,8 @@ OptimizationResult SolveWithObstacleConstraints(
     screening_seconds += SecondsSince(screening_start);
     if (PlanningClock::now() >= deadline) break;
 
-    auto solved = SolveObca(scene, guess, start, vehicle, config, active, trusted ? &guess : nullptr,
+    auto solved = SolveObca(scene, guess, start, vehicle, config, active, nominal_steps, required_keys,
+                            trusted ? &guess : nullptr,
                             previous.step > 0.0 ? &previous : nullptr, deadline);
     solved.report.fallback = fallback;
     solved.report.reference_conflicts = seed_conflicts;
