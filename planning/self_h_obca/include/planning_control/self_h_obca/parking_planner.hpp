@@ -48,11 +48,24 @@ class ParkingPlanner {
     plan.optimized = optimizer_.optimize(scene, plan.coarse, start, goal, deadline);
     if (!plan.optimized.success && denser_optimizer_ && !plan.optimized.obstacle_rounds.empty() &&
         PlanningClock::now() < deadline) {
-      // Keep the guide and step bounds. Another sampling can resolve tight
-      // maneuvers where the first set of knots had no feasible NLP solution.
+      // Retry the same guide and nominal step configuration. A denser seed
+      // can resolve tight maneuvers that failed on the first mesh.
       plan.retried_with_denser_guide = true;
       auto recovered = denser_optimizer_->optimize(scene, plan.coarse, start, goal, deadline);
-      if (recovered.success) plan.optimized = std::move(recovered);
+      if (recovered.success) {
+        recovered.obstacle_rounds.insert(recovered.obstacle_rounds.begin(),
+            plan.optimized.obstacle_rounds.begin(), plan.optimized.obstacle_rounds.end());
+        recovered.temporal_retries += plan.optimized.temporal_retries;
+        recovered.screening_seconds += plan.optimized.screening_seconds;
+        recovered.node_check_seconds += plan.optimized.node_check_seconds;
+        plan.optimized = std::move(recovered);
+      } else {
+        plan.optimized.obstacle_rounds.insert(plan.optimized.obstacle_rounds.end(),
+            recovered.obstacle_rounds.begin(), recovered.obstacle_rounds.end());
+        plan.optimized.temporal_retries += recovered.temporal_retries;
+        plan.optimized.screening_seconds += recovered.screening_seconds;
+        plan.optimized.node_check_seconds += recovered.node_check_seconds;
+      }
     }
     return plan;
   }

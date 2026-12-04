@@ -59,6 +59,8 @@ add_library(planning_self_h_obca
   planning/self_h_obca/hybrid_a_star/src/reeds_shepp.cpp
   planning/self_h_obca/trajectory_smooth/src/dual_certificate.cpp
   planning/self_h_obca/trajectory_smooth/src/warm_start.cpp
+  planning/self_h_obca/trajectory_smooth/src/temporal_profile.cpp
+  planning/self_h_obca/trajectory_smooth/src/segmented_warm_start.cpp
   planning/self_h_obca/trajectory_smooth/src/obca_problem.cpp
   planning/self_h_obca/trajectory_smooth/src/cumulative_obstacles.cpp
   planning/self_h_obca/trajectory_smooth/src/mesh_refinement.cpp
@@ -123,6 +125,9 @@ if(BUILD_TESTING)
   add_executable(self_h_obca_improvement1_tests tests/self_h_obca_improvement1_tests.cpp)
   target_link_libraries(self_h_obca_improvement1_tests PRIVATE planning_self_h_obca)
   add_test(NAME self_h_obca_improvement1_tests COMMAND self_h_obca_improvement1_tests)
+  add_executable(self_h_obca_improvement2_tests tests/self_h_obca_improvement2_tests.cpp)
+  target_link_libraries(self_h_obca_improvement2_tests PRIVATE planning_self_h_obca)
+  add_test(NAME self_h_obca_improvement2_tests COMMAND self_h_obca_improvement2_tests)
   add_executable(self_h_obca_improvement3_tests tests/self_h_obca_improvement3_tests.cpp)
   target_link_libraries(self_h_obca_improvement3_tests PRIVATE planning_self_h_obca)
   add_test(NAME self_h_obca_improvement3_tests COMMAND self_h_obca_improvement3_tests)

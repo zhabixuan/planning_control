@@ -1,9 +1,12 @@
 #include "planning_control/h_obca/parking_planner.hpp"
 #include "planning_control/self_h_obca/parking_planner.hpp"
 #include "planning_control/self_h_obca/replay.hpp"
+#include "planning_control/tdr_obca/trajectory_optimizer.hpp"
 #include "planning_control/tpckc/parking_planner.hpp"
 
 #include "../planning/self_h_obca/src/geometry.hpp"
+#include "../planning/self_h_obca/src/held_bicycle.hpp"
+#include "../planning/self_h_obca/trajectory_smooth/src/obca_internal.hpp"
 
 #include <fstream>
 #include <iomanip>
@@ -14,6 +17,7 @@ namespace {
 namespace h = planning_control::self_h_obca;
 namespace a0 = planning_control::h_obca;
 namespace tp = planning_control::tpckc;
+namespace tdr = planning_control::tdr_obca;
 using namespace planning_control;
 
 struct Task {
@@ -117,6 +121,60 @@ void CopyObcaResult(h::OptimizationResult& result, ObcaResult solved) {
   result.solver_status = solved.solver_status;
 }
 
+h::OptimizationResult SolveOnTestMesh(const h::Scene& scene, const PlanResult& guide, const Task& task,
+                                     const VehicleParameters& vehicle,
+                                     const h::TrajectoryOptimizerConfig& config,
+                                     bool fine, PlanningClock::time_point deadline) {
+  const auto began = PlanningClock::now();
+  const auto solve = [&](bool retime, PlanningClock::time_point cutoff) {
+    auto seed = h::detail::BuildTemporalSeed(scene, guide, task.start, task.goal, vehicle, config,
+                                            cutoff, retime);
+    if (seed.knots.empty()) return h::OptimizationResult{};
+    if (fine) {
+      // Split each original time interval in two without changing the gear
+      // schedule, reference endpoints, or nominal segment durations.
+      h::detail::TemporalSeed split;
+      for (std::size_t k = 0; k + 1 < seed.knots.size(); ++k) {
+        const auto& p = seed.knots[k];
+        const double dt = (seed.knots[k + 1].t - p.t) / 2;
+        auto mid = p;
+        const auto pose = h::detail::AdvanceHeldBicycle(p.pose(), dt * (p.v + 0.5 * dt * p.a),
+                                                       std::tan(p.phi) / vehicle.wheelbase);
+        mid.x = pose.x;
+        mid.y = pose.y;
+        mid.theta = pose.theta;
+        mid.v += dt * p.a;
+        mid.t += dt;
+        split.knots.insert(split.knots.end(), {p, mid});
+        split.gears.insert(split.gears.end(), {seed.gears[k], seed.gears[k]});
+      }
+      split.knots.push_back(seed.knots.back());
+      seed = std::move(split);
+    } else if (seed.knots.size() > 2) {
+      const auto& probe = *task.thin_probe;
+      // Inject the edge-only conflict after time parameterization so the
+      // geometry test doesn't create an artificial gear change in the guide.
+      auto closest = std::min_element(seed.knots.begin() + 1, seed.knots.end() - 1,
+          [&](const auto& a, const auto& b) {
+            return std::hypot(a.x - probe.x, a.y - probe.y) < std::hypot(b.x - probe.x, b.y - probe.y);
+          });
+      closest->x = probe.x;
+      closest->y = probe.y;
+      closest->theta = probe.theta;
+    }
+    return h::detail::SolveOnMesh(scene, std::move(seed.knots), task.start, task.goal, vehicle,
+                                  config, cutoff, std::move(seed.gears));
+  };
+  auto result = solve(false, began + (deadline - began) * 2 / 3);
+  if (!result.success && PlanningClock::now() < deadline) {
+    auto recovered = solve(true, deadline);
+    recovered.obstacle_rounds.insert(recovered.obstacle_rounds.begin(), result.obstacle_rounds.begin(),
+                                     result.obstacle_rounds.end());
+    return recovered;
+  }
+  return result;
+}
+
 std::size_t VertexIntrusions(const tp::Scene& scene, const Pose2d& pose,
                              const VehicleParameters& vehicle) {
   // Same two vertex tests as the local TPCKC detector.
@@ -136,21 +194,28 @@ std::size_t VertexIntrusions(const tp::Scene& scene, const Pose2d& pose,
   return count;
 }
 
-void WriteTrajectory(const std::string& file, const PlanResult& coarse, const Trajectory& trajectory) {
+void WriteTrajectory(const std::string& file, const PlanResult& coarse, const Trajectory& trajectory,
+                     const std::vector<std::size_t>* switches) {
   std::ofstream out(file);
   if (!out) throw std::runtime_error("Cannot write " + file);
-  out << "kind,index,x,y,theta,v,phi,a,omega,t,direction\n";
+  out << "kind,index,x,y,theta,v,phi,a,omega,t,direction";
+  if (switches) out << ",gear_switch";
+  out << '\n';
   out << std::setprecision(std::numeric_limits<double>::max_digits10);
   for (std::size_t k = 0; k < coarse.path.size(); ++k) {
     const auto& p = coarse.path[k];
     out << "guide," << k << ',' << p.x << ',' << p.y << ',' << p.theta << ",,,,,,"
-        << coarse.directions[k] << '\n';
+        << coarse.directions[k];
+    if (switches) out << ',';
+    out << '\n';
   }
   for (std::size_t k = 0; k < trajectory.size(); ++k) {
     const auto& p = trajectory[k];
     out << "optimized," << k << ',' << p.x << ',' << p.y << ',' << p.theta << ','
         << p.v << ',' << p.phi << ',' << p.a << ',' << p.omega << ',' << p.t << ','
-        << (p.v > 0.02 ? 1 : (p.v < -0.02 ? -1 : 0)) << '\n';
+        << (p.v > 0.02 ? 1 : (p.v < -0.02 ? -1 : 0));
+    if (switches) out << ',' << std::binary_search(switches->begin(), switches->end(), k);
+    out << '\n';
   }
 }
 
@@ -224,17 +289,38 @@ int main(int argc, char** argv) try {
     task.start.theta += layout * 2.0 * kPi;
     task.goal.theta -= layout * 2.0 * kPi;
   }
+  if (std::string(argv[7]) == "gear_pressure") {
+    task.start.x += 0.1 * layout * std::cos(task.start.theta);
+    task.start.y += 0.1 * layout * std::sin(task.start.theta);
+  }
   AddRemoteObstacles(task, remote, layout);
   const tp::Scene decomposed(task.bounds, task.polygons);
   const h::Scene scene(task.bounds, Convert<h::ConvexObstacle>(decomposed));
   const bool tpckc = mode == "tpckc" || mode == "tpckc_probe";
-  const bool mesh_full = mode == "mesh_diagnose_full" || mode == "mesh_adaptive_full";
+  const bool integrated = mode.rfind("integrated_", 0) == 0;
+  const bool integrated_fine = mode == "integrated_fine";
+  const bool integrated_probe = mode == "integrated_probe";
+  if (integrated && mode != "integrated_adaptive" && mode != "integrated_full" &&
+      mode != "integrated_fixed" && mode != "integrated_diagnose" &&
+      !integrated_fine && !integrated_probe)
+    throw std::invalid_argument("Unknown integrated benchmark mode");
+  if (integrated_probe && !task.thin_probe)
+    throw std::invalid_argument("The integrated probe needs a thin obstacle case");
+  const bool mesh_full = mode == "mesh_diagnose_full" || mode == "mesh_adaptive_full" ||
+                         mode == "integrated_full";
   const bool mesh_probe = mode == "mesh_adaptive_probe";
   const bool probe = mode == "cumulative_probe" || mode == "tpckc_probe" || mesh_probe;
-  const bool adaptive_planner = mode == "adaptive_planner";
+  const bool gear_comparison = mode.rfind("gear_", 0) == 0;
+  if (gear_comparison && mode != "gear_legacy" && mode != "gear_trapezoidal" &&
+      mode != "gear_jerk" && mode != "gear_hard" && mode != "gear_tdr")
+    throw std::invalid_argument("Unknown gear benchmark mode");
+  const bool tdr_comparison = mode == "gear_tdr";
+  const bool adaptive_planner = mode == "adaptive_planner" || (gear_comparison && !tdr_comparison);
   const bool planner_mode = mode == "planner" || adaptive_planner;
-  const bool adaptive_mesh = mode == "mesh_adaptive" || mode == "mesh_adaptive_full" || mesh_probe;
-  const bool diagnose_mesh = mode == "mesh_diagnose" || mode == "mesh_diagnose_full";
+  const bool diagnose_mesh = mode == "mesh_diagnose" || mode == "mesh_diagnose_full" ||
+                             mode == "integrated_diagnose" || integrated_fine;
+  const bool adaptive_mesh = mode == "mesh_adaptive" || mode == "mesh_adaptive_full" || mesh_probe ||
+                             (integrated && !diagnose_mesh);
   const bool mesh = mode == "mesh_coarse" || mode == "mesh_fine" || adaptive_mesh || diagnose_mesh;
   std::optional<a0::Scene> baseline;
   if (mode == "a0")
@@ -249,6 +335,9 @@ int main(int argc, char** argv) try {
     config.reverse_speed_limit = reverse_speed_limit;
     config.minimum_clearance = clearance;
     if (!adaptive_planner) config.mesh_mode = h::MeshMode::Paper;
+    if (mode == "gear_legacy") config.warm_start_mode = h::WarmStartMode::Legacy;
+    if (mode == "gear_trapezoidal") config.warm_start_mode = h::WarmStartMode::GearTrapezoidal;
+    if (mode == "gear_jerk") config.warm_start_mode = h::WarmStartMode::GearJerk;
     const h::ParkingPlanner planner(vehicle, {}, config);
     auto plan = planner.plan(scene, task.start, task.goal, deadline);
     searched = loaded + std::chrono::duration_cast<PlanningClock::duration>(
@@ -286,6 +375,12 @@ int main(int argc, char** argv) try {
       config.reverse_speed_limit = reverse_speed_limit;
       CopyObcaResult(result, a0::TrajectoryOptimizer(vehicle, config).optimize(
           *baseline, coarse, task.start, task.goal, deadline));
+    } else if (tdr_comparison) {
+      tdr::TrajectoryOptimizerConfig config;
+      config.reverse_speed_limit = reverse_speed_limit;
+      const tdr::Scene tdr_scene(task.bounds, Convert<tdr::ConvexObstacle>(decomposed));
+      CopyObcaResult(result, tdr::TrajectoryOptimizer(vehicle, config).optimize(
+          tdr_scene, coarse, task.start, task.goal, deadline));
     } else if (tpckc) {
       const auto solved = tp::TrajectoryOptimizer(vehicle).optimize(decomposed, coarse, task.start, task.goal, deadline);
       result.success = solved.success;
@@ -306,17 +401,23 @@ int main(int argc, char** argv) try {
       config.mesh_mode = h::MeshMode::Paper;
       config.minimum_clearance = clearance;
       if (mesh) {
+        if (!integrated) config.warm_start_mode = h::WarmStartMode::Legacy;
         if (adaptive_mesh) config.mesh_mode = h::MeshMode::Adaptive;
         else if (diagnose_mesh) config.mesh_mode = h::MeshMode::Diagnose;
         else config.mesh_mode = h::MeshMode::Fixed;
         if (mode == "mesh_fine") config.uniform_subdivisions = 2;
         if (mesh_full) config.obstacle_mode = h::ObstacleConstraintMode::Full;
+        if (mode == "integrated_fixed") config.obstacle_mode = h::ObstacleConstraintMode::FixedDistance;
       } else if (mode == "full") config.obstacle_mode = h::ObstacleConstraintMode::Full;
       else if (mode == "fixed") config.obstacle_mode = h::ObstacleConstraintMode::FixedDistance;
       else if (mode != "cumulative" && mode != "cumulative_probe")
         throw std::invalid_argument("Unknown solver mode");
-      result = h::TrajectoryOptimizer(vehicle, config).optimize(scene, coarse, task.start,
-                                                                 task.goal, deadline);
+      if (integrated_fine || integrated_probe) {
+        result = SolveOnTestMesh(scene, coarse, task, vehicle, config, integrated_fine, deadline);
+      } else {
+        result = h::TrajectoryOptimizer(vehicle, config).optimize(scene, coarse, task.start,
+                                                                   task.goal, deadline);
+      }
     }
   }
   const auto solved_at = PlanningClock::now();
@@ -330,7 +431,8 @@ int main(int argc, char** argv) try {
   const bool consistent = !mesh || std::max({replay.maximum_position_deviation,
       replay.maximum_heading_deviation, replay.maximum_speed_deviation}) <= 1e-4;
   const bool strict = result.success && replay.success && consistent && ended <= deadline;
-  if (trajectory_file) WriteTrajectory(trajectory_file, coarse, result.trajectory);
+  if (trajectory_file) WriteTrajectory(trajectory_file, coarse, result.trajectory,
+                                       gear_comparison ? &result.switch_knots : nullptr);
   std::size_t peak = 0, fallbacks = 0;
   for (const auto& round : result.obstacle_rounds) {
     peak = std::max(peak, round.fallback ? result.full_obstacle_pairs : round.active_pairs);
@@ -355,6 +457,32 @@ int main(int argc, char** argv) try {
     << probe_full << ',' << probe_v2p << ',' << tp_overlaps << ',' << tp_constraints << ','
     << tp_stages;
   if (planner_mode) std::cout << ',' << resampled_retry;
+  else if (gear_comparison) std::cout << ",0";
+  if (gear_comparison) {
+    std::size_t switches = 0;
+    int previous = 0;
+    for (std::size_t k = 1; k < coarse.path.size(); ++k) {
+      if (std::hypot(coarse.path[k].x - coarse.path[k-1].x,
+                     coarse.path[k].y - coarse.path[k-1].y) <= 1e-10) continue;
+      switches += previous != 0 && previous != coarse.directions[k];
+      previous = coarse.directions[k];
+    }
+    const auto& trajectory = result.trajectory;
+    const auto goal_errors = [&](const TrajectoryPoint& p) {
+      std::cout << ',' << std::hypot(p.x - task.goal.x, p.y - task.goal.y)
+                << ',' << std::abs(std::remainder(p.theta - task.goal.theta, 2 * kPi))
+                << ',' << std::abs(p.v);
+    };
+    std::cout << ',' << switches << ',' << result.switch_knots.size() << ',' << result.temporal_retries
+              << ',' << result.initial_knots << ',' << result.final_knots
+              << ',' << result.seed_position_defect << ',' << result.seed_heading_defect
+              << ',' << result.seed_speed_defect;
+    if (trajectory.empty()) std::cout << ",,,";
+    else goal_errors(trajectory.back());
+    std::cout << ',';
+    for (double duration : result.seed_segment_durations) std::cout << duration << '|';
+    std::cout << ',' << result.message;
+  }
   if (mesh) {
     const bool online = adaptive_mesh || diagnose_mesh;
     const auto& initial = online ? result.initial_witnesses : replay.witnesses;
@@ -376,7 +504,10 @@ int main(int argc, char** argv) try {
     std::cout << i + 1 << ',' << round.active_pairs << ',' << round.reference_conflicts << ','
       << round.geometric_dual_variables << ',' << round.jacobian_nonzeros << ','
       << round.hessian_nonzeros << ',' << round.assembly_seconds << ',' << round.ipopt_seconds
-      << ',' << round.solver_status << ',' << round.fallback << '\n';
+      << ',' << round.solver_status << ',' << round.fallback;
+    if (gear_comparison) std::cout << ',' << round.iterations;
+    if (integrated) std::cout << ',' << round.full_pairs;
+    std::cout << '\n';
   }
   return 0;
 } catch (const std::exception& error) {

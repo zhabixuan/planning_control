@@ -75,6 +75,7 @@ class Result:
     replay: bool
     terminal: tuple | None
     contact: Contact | None
+    sweep_status: str | None = None
 
     @property
     def arrived_clear(self):
@@ -238,7 +239,15 @@ def case_panel(ax, result, columns):
                              edgecolor=CONTACT, linewidth=1.15, zorder=6))
         ax.plot(*result.contact.pose[:2], marker="x", markersize=7, color=CONTACT,
                 markeredgewidth=1.5, zorder=8)
-    if result.contact:
+    if result.sweep_status is not None:
+        status = {
+            "clear": "Independent sweep passed",
+            "collision": "Independent sweep found collision",
+            "uncertified": "Independent sweep uncertified",
+            "no_trajectory": "No output" if len(result.guide) else "No coarse path",
+        }[result.sweep_status]
+        status_color = {"clear": START, "collision": CONTACT}.get(result.sweep_status, INK)
+    elif result.contact:
         status = "Overlap detected"
         status_color = CONTACT
     elif result.arrived_clear:
@@ -262,7 +271,7 @@ def case_panel(ax, result, columns):
 
 
 def draw_page(results, rows, columns, size, label, budget, audit_path, require_alignment,
-              configuration=""):
+              configuration="", control_replay=False):
     fig, axes = plt.subplots(rows, columns, figsize=size, squeeze=False)
     overview = columns == 4
     fig.subplots_adjust(left=0.074 if not overview else 0.051,
@@ -275,13 +284,16 @@ def draw_page(results, rows, columns, size, label, budget, audit_path, require_a
     fig.text(0.971, 0.952, label, fontsize=9, color="#526475", ha="right", va="top")
     handles = [
         Line2D([], [], color=GUIDE, linestyle=(0, (4, 2.4)), lw=1.5, label="Hybrid A* guide"),
-        Line2D([], [], color=OPTIMIZED, lw=1.75, label="Optimized trajectory"),
+        Line2D([], [], color=OPTIMIZED, lw=1.75,
+               label="Optimized trajectory (control replay)" if control_replay else "Optimized trajectory"),
         Line2D([], [], color=START, marker="o", lw=0, ms=5.5, label="Start"),
         Line2D([], [], color=GOAL, marker="D", lw=0, ms=5.5, label="Goal"),
         Patch(facecolor=OBSTACLE, edgecolor="#9BA6B0", label="Obstacle"),
-        Line2D([], [], color=CONTACT, marker="x", lw=0, ms=6.8, label="First interpolated overlap"),
     ]
-    fig.legend(handles=handles, ncols=6, loc="center",
+    if not control_replay:
+        handles.append(Line2D([], [], color=CONTACT, marker="x", lw=0, ms=6.8,
+                              label="First interpolated overlap"))
+    fig.legend(handles=handles, ncols=len(handles), loc="center",
                bbox_to_anchor=(0.52, 0.883 if not overview else 0.915),
                columnspacing=1.35, handlelength=2.15, fontsize=8.3)
     for ax, result in zip(axes.flat, results):
@@ -290,7 +302,8 @@ def draw_page(results, rows, columns, size, label, budget, audit_path, require_a
              "Local rear-axle coordinates (m), with the start at the origin",
              fontsize=8, color="#526475")
     fig.text(0.971, 0.043 if not overview else 0.034,
-             f"{configuration}First recorded run  /  {budget:g} s planning budget",
+             f"{configuration}{'Median-time run' if control_replay else 'First recorded run'}"
+             f"  /  {budget:g} s planning budget",
              fontsize=8, color="#526475", ha="right")
     fig.canvas.draw()
     if require_alignment is not None:

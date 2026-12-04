@@ -100,6 +100,7 @@ OptimizationResult SolveWithObstacleConstraints(
     const Scene& scene, const Trajectory& warm, const TrajectoryPoint& start,
     const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
     const std::vector<double>& nominal_steps, const ObstacleKeys& required_keys,
+    const std::vector<int>& gears, bool local_time,
     ObstacleKeys& active,
     PlanningClock::time_point deadline) {
   const auto began = PlanningClock::now();
@@ -148,10 +149,12 @@ OptimizationResult SolveWithObstacleConstraints(
     if (PlanningClock::now() >= deadline) break;
 
     auto solved = SolveObca(scene, guess, start, vehicle, config, active, nominal_steps, required_keys,
+                            gears, local_time,
                             trusted ? &guess : nullptr,
                             previous.step > 0.0 ? &previous : nullptr, deadline);
     solved.report.fallback = fallback;
     solved.report.reference_conflicts = seed_conflicts;
+    solved.report.full_pairs = full_count;
     rounds.push_back(solved.report);
     result = std::move(solved.result);
     const bool feasible = !result.trajectory.empty() &&

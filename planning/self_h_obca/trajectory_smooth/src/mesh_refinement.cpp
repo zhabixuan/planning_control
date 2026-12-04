@@ -28,7 +28,8 @@ Trajectory UniformSeed(const Trajectory& coarse, double step, std::size_t pieces
 
 bool Refine(const Trajectory& candidate, const ReplayReport& replay, const VehicleParameters& vehicle,
             const TrajectoryOptimizerConfig& config, std::size_t room, Trajectory& seed,
-            std::vector<double>& steps, ObstacleKeys& active, ObstacleKeys& required) {
+            std::vector<double>& steps, std::vector<int>& gears,
+            ObstacleKeys& active, ObstacleKeys& required) {
   auto witnesses = replay.witnesses;
   std::stable_sort(witnesses.begin(), witnesses.end(), [](const auto& a, const auto& b) {
     if (a.status != b.status) return a.status == SweepStatus::Collision;
@@ -47,12 +48,14 @@ bool Refine(const Trajectory& candidate, const ReplayReport& replay, const Vehic
 
   seed.clear();
   std::vector<double> new_steps;
+  std::vector<int> new_gears;
   std::vector<std::size_t> new_indices;
   ObstacleKeys new_required;
   for (std::size_t k = 0; k < steps.size(); ++k) {
     const auto& p = candidate[k];
     new_indices.push_back(seed.size());
     seed.push_back(p);
+    if (!gears.empty()) new_gears.push_back(gears[k]);
     const auto found = split.find(k);
     if (found == split.end()) {
       new_steps.push_back(steps[k]);
@@ -80,6 +83,7 @@ bool Refine(const Trajectory& candidate, const ReplayReport& replay, const Vehic
     if (k + 1 < steps.size()) new_required.emplace(seed.size() + 1, found->second.obstacle);
     seed.push_back(knot);
     new_steps.insert(new_steps.end(), {steps[k] * fraction, steps[k] * (1.0 - fraction)});
+    if (!gears.empty()) new_gears.push_back(gears[k]);
   }
   seed.push_back(candidate.back());
   const auto remap = [&](ObstacleKeys& keys) {
@@ -91,6 +95,7 @@ bool Refine(const Trajectory& candidate, const ReplayReport& replay, const Vehic
   remap(required);
   required.merge(new_required);
   steps = std::move(new_steps);
+  gears = std::move(new_gears);
   return true;
 }
 
@@ -99,19 +104,41 @@ bool Refine(const Trajectory& candidate, const ReplayReport& replay, const Vehic
 OptimizationResult SolveOnMesh(const Scene& scene, Trajectory seed, const TrajectoryPoint& start,
                                const TrajectoryPoint& goal, const VehicleParameters& vehicle,
                                const TrajectoryOptimizerConfig& config,
-                               PlanningClock::time_point deadline) {
+                               PlanningClock::time_point deadline, std::vector<int> gears) {
   const bool exact = config.mesh_mode != MeshMode::Paper &&
                      config.collision_formulation != CollisionFormulation::MinimumPenetration;
   std::vector<double> steps;
-  if (exact) {
+  const bool timed_seed = exact && seed.back().t > 0;
+  if (timed_seed) {
+    for (std::size_t k = 0; k + 1 < seed.size(); ++k) steps.push_back(seed[k+1].t - seed[k].t);
+  }
+  const bool nonuniform = timed_seed && std::any_of(steps.begin(), steps.end(),
+      [&](double h) { return std::abs(h - steps.front()) > 1e-9; });
+  if (exact && !timed_seed) {
     seed = UniformSeed(seed, config.nominal_step, config.uniform_subdivisions);
     steps.assign(seed.size() - 1, config.nominal_step / config.uniform_subdivisions);
   }
   const auto initial_knots = seed.size();
   ObstacleKeys active, required;
   OptimizationResult result, history;
+  for (std::size_t k = 0; k + 1 < seed.size(); ++k) {
+    const auto& p = seed[k];
+    const auto& q = seed[k+1];
+    const double h = exact ? steps[k] : config.nominal_step;
+    const double curvature = std::tan(p.phi) / vehicle.wheelbase;
+    const double fraction = config.paper == ParkingPaper::Cdc2018 ? 0.5 : 0;
+    const double distance = h * (p.v + (exact ? 0.5 : fraction) * h * p.a);
+    const double heading = p.theta + fraction * h * p.v * curvature;
+    const auto pose = exact ? AdvanceHeldBicycle(p.pose(), distance, curvature)
+        : Pose2d{p.x + distance * std::cos(heading), p.y + distance * std::sin(heading),
+                 p.theta + distance * curvature};
+    history.seed_position_defect = std::max(history.seed_position_defect, std::hypot(pose.x-q.x, pose.y-q.y));
+    history.seed_heading_defect = std::max(history.seed_heading_defect, std::abs(pose.theta-q.theta));
+    history.seed_speed_defect = std::max(history.seed_speed_defect, std::abs(p.v+h*p.a-q.v));
+  }
   for (;;) {
     result = SolveWithObstacleConstraints(scene, seed, start, vehicle, config, steps, required,
+                                          gears, nonuniform || !required.empty(),
                                           active, deadline);
     history.obstacle_rounds.insert(history.obstacle_rounds.end(), result.obstacle_rounds.begin(),
                                    result.obstacle_rounds.end());
@@ -141,7 +168,7 @@ OptimizationResult SolveOnMesh(const Scene& scene, Trajectory seed, const Trajec
         history.refinement_rounds < config.max_refinements) {
       const auto remaining = config.max_added_knots - (seed.size() - initial_knots);
       if (Refine(result.trajectory, replay, vehicle, config, std::min<std::size_t>(remaining, 12),
-                 seed, steps, active, required)) {
+                 seed, steps, gears, active, required)) {
         ++history.refinement_rounds;
         continue;
       }
@@ -154,6 +181,12 @@ OptimizationResult SolveOnMesh(const Scene& scene, Trajectory seed, const Trajec
     break;
   }
   result.initial_knots = initial_knots;
+  result.seed_position_defect = history.seed_position_defect;
+  result.seed_heading_defect = history.seed_heading_defect;
+  result.seed_speed_defect = history.seed_speed_defect;
+  for (std::size_t k = 1; k < gears.size(); ++k) {
+    if (gears[k-1] != gears[k]) result.switch_knots.push_back(k);
+  }
   result.final_knots = seed.size();
   result.refinement_rounds = history.refinement_rounds;
   result.sweep_subdivisions = history.sweep_subdivisions;

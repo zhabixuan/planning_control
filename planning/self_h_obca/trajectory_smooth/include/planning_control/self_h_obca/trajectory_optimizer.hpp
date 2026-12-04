@@ -14,6 +14,7 @@ enum class CollisionFormulation {
 
 enum class ObstacleConstraintMode { Full, FixedDistance, Cumulative };
 enum class MeshMode { Paper, Fixed, Diagnose, Adaptive };
+enum class WarmStartMode { Legacy, GearTrapezoidal, GearJerk, GearJerkHard };
 
 struct TrajectoryOptimizerConfig {
   double nominal_step = 0.6;    // Reverse parking. Use 0.9 for parallel parking.
@@ -43,6 +44,7 @@ struct TrajectoryOptimizerConfig {
   std::size_t max_refinements = 6;
   std::size_t max_added_knots = 36;
   double refinement_clearance_buffer = 0.03;
+  WarmStartMode warm_start_mode = WarmStartMode::GearJerkHard;
 
   static TrajectoryOptimizerConfig Cdc2018(ParkingManeuver maneuver);
   static TrajectoryOptimizerConfig Tcst2021(
@@ -61,6 +63,7 @@ DualCertificate SignedDistance(const Pose2d& pose, const VehicleParameters& vehi
 
 struct ObstacleRoundReport {
   std::size_t active_pairs = 0;
+  std::size_t full_pairs = 0;
   std::size_t reference_conflicts = 0;
   std::size_t geometric_dual_variables = 0;
   std::size_t jacobian_nonzeros = 0;
@@ -68,6 +71,7 @@ struct ObstacleRoundReport {
   double assembly_seconds = 0.0;
   double ipopt_seconds = 0.0;
   int solver_status = -1;
+  int iterations = 0;
   bool fallback = false;
 };
 
@@ -83,6 +87,11 @@ struct OptimizationResult {
   std::size_t sweep_subdivisions = 0, collision_intervals = 0, uncertified_intervals = 0;
   std::vector<SweepWitness> initial_witnesses;
   ReplayReport replay;
+  std::size_t guide_switches = 0;
+  std::size_t temporal_retries = 0;
+  std::vector<std::size_t> switch_knots;  // Interior stop indices on the final optimization mesh.
+  std::vector<double> seed_segment_durations;
+  double seed_position_defect = 0.0, seed_heading_defect = 0.0, seed_speed_defect = 0.0;
   double first_delivery_seconds = kInfinity;  // Relative to optimizer entry.
   Trajectory trajectory;  // Controls are defined only before the terminal knot.
   double step = 0.0;  // Mean interval duration; use trajectory timestamps for individual steps.

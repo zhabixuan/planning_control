@@ -167,13 +167,14 @@ class Problem final : public Ipopt::TNLP {
           const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
           const ObstacleKeys& keys, const std::vector<double>& nominal_steps,
           const ObstacleKeys& refinement_keys,
+          const std::vector<int>& gears, bool local_time,
           const Trajectory* trust_center, const NlpWarmStart* previous,
           PlanningClock::time_point deadline)
       : deadline_(deadline), warm_(warm), config_(config), intervals_(static_cast<Index>(warm.size()) - 1),
         wheelbase_(vehicle.wheelbase),
         soft_(config.collision_formulation == CollisionFormulation::MinimumPenetration),
         exact_(!nominal_steps.empty()),
-        local_time_(exact_ && !refinement_keys.empty()),
+        local_time_(exact_ && local_time),
         midpoint_fraction_(config.paper == ParkingPaper::Cdc2018 ? 0.5 : 0.0),
         time_cost_coefficient_(config.time_weight *
                                (config.paper == ParkingPaper::Tcst2021 ? intervals_ : 1)),
@@ -211,8 +212,13 @@ class Problem final : public Ipopt::TNLP {
           y = {std::max(y.lower, center.y - r), std::min(y.upper, center.y + r)};
           yaw = {center.theta - config.trust_heading, center.theta + config.trust_heading};
         }
-        variables_.insert(variables_.end(),
-                          {x, y, yaw, {-config.reverse_speed_limit, vehicle.max_velocity}});
+        Bounds speed{-config.reverse_speed_limit, vehicle.max_velocity};
+        if (!gears.empty()) {
+          if (gears[k-1] != gears[k]) speed = {0, 0};
+          else if (gears[k] > 0) speed.lower = 0;
+          else speed.upper = 0;
+        }
+        variables_.insert(variables_.end(), {x, y, yaw, speed});
       }
     }
     for (Index k = 0; k < intervals_; ++k) {
@@ -307,9 +313,10 @@ class Problem final : public Ipopt::TNLP {
     return true;
   }
 
-  bool intermediate_callback(Ipopt::AlgorithmMode, Index, Number, Number, Number, Number,
+  bool intermediate_callback(Ipopt::AlgorithmMode, Index iteration, Number, Number, Number, Number,
                              Number, Number, Number, Number, Index, const Ipopt::IpoptData*,
                              Ipopt::IpoptCalculatedQuantities*) override {
+    iterations_ = iteration;
     return PlanningClock::now() < deadline_;
   }
 
@@ -429,6 +436,7 @@ class Problem final : public Ipopt::TNLP {
         ? variables_.size() - physical_columns_ - slack_columns_.size() : 0;
     report.jacobian_nonzeros = jacobian_.entries.size();
     report.hessian_nonzeros = hessian_.entries.size();
+    report.iterations = iterations_;
     return {std::move(solution_), report, std::move(next_warm_)};
   }
 
@@ -567,6 +575,7 @@ class Problem final : public Ipopt::TNLP {
   const PlanningClock::time_point deadline_;
   const Trajectory& warm_;
   Index physical_columns_ = 0, physical_rows_ = 0;
+  Index iterations_ = 0;
   Multipliers start_multipliers_;
   NlpWarmStart next_warm_;
   const TrajectoryOptimizerConfig& config_;
@@ -593,11 +602,13 @@ NlpResult SolveObca(const Scene& scene, const Trajectory& guess,
                     const TrajectoryPoint& start, const VehicleParameters& vehicle,
                     const TrajectoryOptimizerConfig& config, const ObstacleKeys& keys,
                     const std::vector<double>& nominal_steps, const ObstacleKeys& refinement_keys,
+                    const std::vector<int>& gears, bool local_time,
                     const Trajectory* trust_center, const NlpWarmStart* previous,
                     PlanningClock::time_point deadline) {
   const auto assembly_start = PlanningClock::now();
   Ipopt::SmartPtr<Problem> problem =
       new Problem(scene, guess, start, vehicle, config, keys, nominal_steps, refinement_keys,
+                  gears, local_time,
                   trust_center, previous, deadline);
   const auto assembly_end = PlanningClock::now();
   auto status = Ipopt::User_Requested_Stop;

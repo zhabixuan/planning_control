@@ -24,6 +24,13 @@ ROUND_FIELDS = (
     "round active_pairs reference_conflicts geometric_duals jacobian_nnz hessian_nnz "
     "assembly_s ipopt_s status fallback"
 ).split()
+GEAR_FIELDS = PLANNER_FIELDS + (
+    "guide_switches mapped_switches temporal_retries initial_knots final_knots "
+    "seed_defect_m seed_defect_rad seed_defect_mps native_goal_m native_goal_rad "
+    "native_goal_speed seed_durations_s message"
+).split()
+GEAR_ROUND_FIELDS = [*ROUND_FIELDS, "iterations"]
+INTEGRATED_ROUND_FIELDS = [*ROUND_FIELDS, "full_pairs"]
 
 
 def parse_args():
@@ -46,7 +53,11 @@ def parse_args():
                         help="Continue the same experiment without repeating recorded attempts.")
     parser.add_argument("--trajectories", action="store_true",
                         help="Export guide and optimized state/control samples from the first run.")
+    parser.add_argument("--export-every-run", action="store_true",
+                        help="Export guide and optimized samples for every run.")
     args = parser.parse_args()
+    if args.export_every_run:
+        args.trajectories = True
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     if args.acceptance and args.group not in ("official", "stress", "stress_holdout", "thin"):
@@ -120,14 +131,20 @@ def run_one(args, env, group, case, remote, layout, run, mode):
     if start is None:
         raise RuntimeError(f"No benchmark result for {cmd}: {proc.stdout}")
     result, *rounds = content[start:]
-    if mode.startswith("mesh_"):
+    round_fields = ROUND_FIELDS
+    if mode.startswith("gear_"):
+        fields = GEAR_FIELDS
+        round_fields = GEAR_ROUND_FIELDS
+    elif mode.startswith(("mesh_", "integrated_")):
         fields = MESH_FIELDS
+        if mode.startswith("integrated_"):
+            round_fields = INTEGRATED_ROUND_FIELDS
     else:
         fields = PLANNER_FIELDS if mode in ("planner", "adaptive_planner") else FIELDS
-    if len(result) != len(fields) or any(len(r) != len(ROUND_FIELDS) for r in rounds):
+    if len(result) != len(fields) or any(len(r) != len(round_fields) for r in rounds):
         raise RuntimeError(f"Unexpected benchmark output for {cmd}")
     row = dict(zip(fields, result))
-    return row, [dict(zip(ROUND_FIELDS, r)) for r in rounds]
+    return row, [dict(zip(round_fields, r)) for r in rounds]
 
 
 def main():

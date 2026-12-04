@@ -14,7 +14,7 @@ Use `ParkingPlanner::ForPaper(config)` to pair a paper's optimizer configuration
 
 The search uses a 0.3 m position grid, 5° heading bins, five steering commands per gear, and 0.1 m motion and obstacle boundary samples. Each default search primitive advances 0.4 m, following the sample implementation. Set `HybridAStarConfig::sample_obstacle_boundaries = false` to use rectangle clipping at each sampled pose. `Scene` accepts an optional separate search window in addition to the optimizer's rear-axle position bounds.
 
-Hybrid A* tries the canonical Reeds–Shepp candidates at each expanded node. Its guide supplies the horizon and pose, velocity, and control seeds. The fixed-pose dual warm start maximizes signed separation over support directions. The optimizer uses one shared sampling time and enforces the dual constraints at each interval start. The hard modes also check the fixed goal geometrically. Set `time_variation = 0` to fix the sampling time.
+Hybrid A* tries the canonical Reeds–Shepp candidates at each expanded node. Its guide supplies the horizon and pose, velocity, and control seeds. The fixed-pose dual warm start maximizes signed separation over support directions. The paper configurations use one shared sampling time and enforce the dual constraints at each interval start. The hard modes also check the fixed goal geometrically. Set `time_variation = 0` to fix the sampling times.
 
 Sampled collision checks prefilter polygon obstacles using the full vehicle's axis-aligned bounding box. Boundary samples in the remaining polygons and half-space obstacles use the original rectangle test.
 
@@ -68,6 +68,22 @@ The default hard-mode optimizer uses `MeshMode::Adaptive`. It solves on a unifor
 `MeshMode::Fixed` retains the exact bicycle dynamics on a fixed uniform mesh. `MeshMode::Diagnose` attaches a replay report to the fixed-grid result. In these modes check `VerifyReplay(..., SteeringReplay::HeldCommandPreviousStep)` or the attached `replay.success` before execution. `MeshMode::Paper` preserves the original CDC and TCST discretizations used by the paper configuration factories. The legacy `--group planner` benchmark above uses that setting to reproduce the earlier constraint-screening experiment.
 
 See the [TPCAP2022 mesh refinement validation](../../docs/self_h_obca_improvement3_tpcap2022_results.md) for the comparison and reproduction commands.
+
+## Gear-preserving temporal warm start
+
+The default hard optimizer uses `WarmStartMode::GearJerkHard` on the exact bicycle mesh. It uses the incoming gear label on each Hybrid A* pose, removes zero-length duplicates, and solves a fixed-time piecewise-jerk QP in nonnegative travel distance for each gear run. The resulting mesh keeps each gear change at an explicit zero-speed knot. The NLP keeps the starting and ending states fixed, imposes the gear sign along each run, and can move the interior stops. A split during sweep refinement inherits the interval's gear.
+
+A failed timed solve can retry on the same guide with longer timing and a denser sampling of the original primitives. The retry retains the gear and hard terminal constraints and shares the planning deadline. `OptimizationResult::switch_knots` records the final mesh indices. `Legacy`, `GearTrapezoidal` and `GearJerk` provide the controlled comparisons. The paper presets use their original warm start.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build --target self_h_obca_benchmark self_h_obca_improvement2_tests -j
+ctest --test-dir build -R self_h_obca_improvement2_tests --output-on-failure
+PYTHONDONTWRITEBYTECODE=1 python3 examples/run_self_h_obca_gear_validation.py \
+  --output output/self_h_obca_improvement2_tpcap2022
+```
+
+See the [TPCAP2022 gear validation](../../docs/self_h_obca_improvement2_tpcap2022_results.md) for the acceptance results.
 
 ## Original paper regression
 

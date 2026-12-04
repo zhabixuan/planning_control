@@ -103,8 +103,41 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
       return result;
     }
   }
-  auto warm = detail::BuildWarmStart(guide, start, goal, vehicle_, config_);
-  result = detail::SolveOnMesh(scene, std::move(warm), start, goal, vehicle_, config_, deadline);
+  if (!soft && config_.mesh_mode != MeshMode::Paper &&
+      config_.warm_start_mode != WarmStartMode::Legacy && guide.path.size() > 1 &&
+      !(Matches(start.pose(), goal) && std::all_of(guide.path.begin(), guide.path.end(),
+          [&](const Pose2d& pose) { return Matches(pose, start); }))) {
+    const bool hard_gears = config_.warm_start_mode == WarmStartMode::GearJerkHard;
+    const auto solve = [&](bool retime, PlanningClock::time_point cutoff) {
+      auto seed = detail::BuildTemporalSeed(scene, guide, start, goal, vehicle_, config_, cutoff, retime);
+      if (seed.knots.empty()) {
+        OptimizationResult failed;
+        failed.message = "Could not time-parameterize the guide's gear segments";
+        return failed;
+      }
+      if (!hard_gears) seed.gears.clear();
+      auto solved = detail::SolveOnMesh(scene, std::move(seed.knots), start, goal, vehicle_, config_,
+                                       cutoff, std::move(seed.gears));
+      solved.guide_switches = seed.durations.size() - 1;
+      solved.seed_segment_durations = std::move(seed.durations);
+      return solved;
+    };
+    // Reserve time for one longer, denser time grid on the very same guide.
+    // Recovery keeps every stop and applies the same hard constraints.
+    result = solve(false, hard_gears ? began + (deadline - began) * 2 / 3 : deadline);
+    if (hard_gears && !result.success && PlanningClock::now() < deadline) {
+      auto recovered = solve(true, deadline);
+      ++recovered.temporal_retries;
+      recovered.obstacle_rounds.insert(recovered.obstacle_rounds.begin(), result.obstacle_rounds.begin(),
+                                       result.obstacle_rounds.end());
+      recovered.screening_seconds += result.screening_seconds;
+      recovered.node_check_seconds += result.node_check_seconds;
+      result = std::move(recovered);
+    }
+  } else {
+    auto warm = detail::BuildWarmStart(guide, start, goal, vehicle_, config_);
+    result = detail::SolveOnMesh(scene, std::move(warm), start, goal, vehicle_, config_, deadline);
+  }
   if (result.success && result.replay.success)
     result.first_delivery_seconds = std::chrono::duration<double>(PlanningClock::now() - began).count();
   return result;
