@@ -10,9 +10,13 @@ C++17 parking implementation of *Autonomous Parking Using Optimization-Based Col
 | `TrajectoryOptimizerConfig::Tcst2021(maneuver)` | Forward Euler, `time_weight * final_time` from (20), acceleration limited to ±1.0 m/s² | Distance certificate in (15), with normal norm at most one and strict separation |
 | `TrajectoryOptimizerConfig::Tcst2021(maneuver, CollisionFormulation::MinimumPenetration)` | Same Euler dynamics and time cost, plus the linear sum of penetration slacks | Signed-distance certificate in (18), with a unit normal and one nonnegative slack per obstacle per interval start |
 
-Use `ParkingPlanner::ForPaper(config)` to pair the optimizer configuration with the corresponding vehicle limits. A default-constructed `ParkingPlanner` uses TPCAP competition motion limits and gives Hybrid A* and trajectory optimization a shared 15 s planning budget. The search uses a 0.3 m position grid, 5° heading bins, five steering commands per gear, and 0.1 m motion and obstacle boundary samples. Each default search primitive advances 0.4 m, following the sample implementation. Set `HybridAStarConfig::sample_obstacle_boundaries = false` to use rectangle clipping at each sampled pose. `Scene` accepts an optional separate search window in addition to the optimizer's rear-axle position bounds.
+Use `ParkingPlanner::ForPaper(config)` to pair a paper's optimizer configuration with its vehicle geometry and limits. The default `ParkingPlanner`, `HybridAStar` and `TrajectoryOptimizer` use the TPCAP demonstration vehicle (2.8 m wheelbase, 1.942 m width) and competition motion limits. The forward and reverse speed limits are 2.5 m/s, the absolute acceleration limit is 1.0 m/s², the absolute steering limit is 0.75 rad, and the steering rate limit is 0.50 rad/s. The planner shares its 15 s deadline across search and optimization.
+
+The search uses a 0.3 m position grid, 5° heading bins, five steering commands per gear, and 0.1 m motion and obstacle boundary samples. Each default search primitive advances 0.4 m, following the sample implementation. Set `HybridAStarConfig::sample_obstacle_boundaries = false` to use rectangle clipping at each sampled pose. `Scene` accepts an optional separate search window in addition to the optimizer's rear-axle position bounds.
 
 Hybrid A* tries the canonical Reeds–Shepp candidates at each expanded node. Its guide supplies the horizon and pose, velocity, and control seeds. The fixed-pose dual warm start maximizes signed separation over support directions. The optimizer uses one shared sampling time and enforces the dual constraints at each interval start. The hard modes also check the fixed goal geometrically. Set `time_variation = 0` to fix the sampling time.
+
+Sampled collision checks prefilter polygon obstacles using the full vehicle's axis-aligned bounding box. Boundary samples in the remaining polygons and half-space obstacles use the original rectangle test.
 
 IPOPT accepts closed bounds. The strict inequalities in (7), (15), and (18) are represented with a residual lower bound of `10 * tolerance` (10 µm at the default tolerance), including after adding slack in (18). `minimum_clearance` defaults to zero and can request a larger hard clearance. For the minimum-penetration mode, `success` reports whether the soft optimization was solved. Use `collision_free_at_knots` and `total_penetration_slack` to assess the solution. `TrajectoryOptimizer::optimize` also accepts a caller-supplied guide that intersects obstacles in this mode.
 
@@ -38,6 +42,26 @@ const auto plan = obca::ParkingPlanner::ForPaper(config).plan(scene, start, goal
 ```
 
 Provide obstacles as convex polygons or intersections of half-planes of the form `normal.dot(p) <= offset`. Represent nonconvex obstacles as a union of convex pieces. Positions are in metres and headings are in radians. The optimized state is `(x, y, heading, speed)`. The steering and acceleration stored at knot `k` apply on the next interval. Collision constraints apply at the optimization knots.
+
+## Cumulative obstacle constraints
+
+Hard distance modes default to `ObstacleConstraintMode::Cumulative`. The optimizer seeds nearby knot–obstacle pairs from the guide, solves with the original full-rectangle OBCA block for each selected pair, and checks the full scene at every solved knot. Missing pairs near a violation are added over a time window, with the active set retained through retries. `Full` provides the dense-in-obstacle-pairs comparison. `FixedDistance` applies one initial screening pass and still checks every knot. Minimum-penetration mode uses every pair to preserve the sum of penetration slacks.
+
+`OptimizationResult::obstacle_rounds` reports pair counts, dual variables, sparsity, timing and full-set fallbacks. The native hard-mode result covers feasibility at optimization knots. Use `VerifyReplay` in `planning_control/self_h_obca/replay.hpp` to certify the continuous trajectory under held steering and acceleration commands.
+
+When a hard cumulative solve fails after entering IPOPT, `ParkingPlanner` can retry once with a smaller guide downsampling stride and the same sampling-time bounds. Both attempts share the caller's deadline. `ParkingPlan::retried_with_denser_guide` records the retry, and `optimized` reports the recovered result if it passed the native checks. The low-level optimizer continues to solve on the caller's configured grid. Run the validation script with `--group planner` to benchmark the planner entry point with this recovery enabled.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target self_h_obca_benchmark self_h_obca_improvement1_tests -j
+ctest --test-dir build -R self_h_obca_improvement1_tests --output-on-failure
+python3 examples/run_self_h_obca_validation.py --group planner --budget 15 \
+  --tpcap-competition-limits --trajectories --output output/self_h_obca_tpcap2022_default15
+```
+
+See the [default planner benchmark](../../docs/self_h_obca_tpcap2022_default15.md) and the [constraint screening validation](../../docs/self_h_obca_improvement1_tpcap2022_results.md) for the two experiment configurations and results.
+
+## Original paper regression
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

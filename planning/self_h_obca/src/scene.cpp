@@ -69,7 +69,9 @@ ConvexObstacle ConvexObstacle::FromPolygon(std::vector<Point> vertices) {
   for (const auto& vertex : vertices) {
     if (!Contains(faces, vertex)) throw std::invalid_argument("H-OBCA polygons must be convex");
   }
-  return ConvexObstacle(std::move(faces));
+  ConvexObstacle obstacle(std::move(faces));
+  obstacle.polygon_boundary_ = std::move(vertices);
+  return obstacle;
 }
 
 double ConvexObstacle::distanceTo(Point p) const {

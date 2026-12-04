@@ -53,11 +53,14 @@ target_compile_options(planning_control PRIVATE -Wall -Wextra -Wpedantic)
 
 add_library(planning_self_h_obca
   planning/self_h_obca/src/scene.cpp
+  planning/self_h_obca/src/geometry.cpp
+  planning/self_h_obca/src/replay.cpp
   planning/self_h_obca/hybrid_a_star/src/hybrid_a_star.cpp
   planning/self_h_obca/hybrid_a_star/src/reeds_shepp.cpp
   planning/self_h_obca/trajectory_smooth/src/dual_certificate.cpp
   planning/self_h_obca/trajectory_smooth/src/warm_start.cpp
   planning/self_h_obca/trajectory_smooth/src/obca_problem.cpp
+  planning/self_h_obca/trajectory_smooth/src/cumulative_obstacles.cpp
   planning/self_h_obca/trajectory_smooth/src/trajectory_optimizer.cpp)
 target_include_directories(planning_self_h_obca PUBLIC
   include
@@ -83,6 +86,9 @@ target_link_libraries(parking_planner_demo PRIVATE planning_control)
 
 add_executable(parking_benchmark examples/parking_benchmark.cpp)
 target_link_libraries(parking_benchmark PRIVATE planning_control)
+
+add_executable(self_h_obca_benchmark examples/self_h_obca_benchmark.cpp)
+target_link_libraries(self_h_obca_benchmark PRIVATE planning_self_h_obca planning_control)
 
 add_executable(artificial_reference_nmpc_benchmark
   control/benchmark/artificial_reference_nmpc_benchmark.cpp)
@@ -112,4 +118,8 @@ if(BUILD_TESTING)
   add_test(NAME tpcap_planner_defaults_tests COMMAND tpcap_planner_defaults_tests)
   set_tests_properties(tpcap_planner_defaults_tests PROPERTIES
     ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1" TIMEOUT 25)
+
+  add_executable(self_h_obca_improvement1_tests tests/self_h_obca_improvement1_tests.cpp)
+  target_link_libraries(self_h_obca_improvement1_tests PRIVATE planning_self_h_obca)
+  add_test(NAME self_h_obca_improvement1_tests COMMAND self_h_obca_improvement1_tests)
 endif()

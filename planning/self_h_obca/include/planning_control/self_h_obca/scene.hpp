@@ -25,12 +25,14 @@ class ConvexObstacle {
   static ConvexObstacle FromPolygon(std::vector<Point> vertices);
 
   const std::vector<HalfSpace>& faces() const { return faces_; }
+  const std::vector<Point>& polygonBoundary() const { return polygon_boundary_; }
   const std::vector<Point>& vertices() const { return vertices_; }
   double distanceTo(Point p) const;
 
  private:
   std::vector<HalfSpace> faces_;
   std::vector<Point> vertices_;
+  std::vector<Point> polygon_boundary_;
 };
 
 class Scene {

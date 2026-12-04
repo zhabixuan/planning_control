@@ -158,8 +158,10 @@ struct Bounds {
 class Problem final : public Ipopt::TNLP {
  public:
   Problem(const Scene& scene, const Trajectory& warm, const TrajectoryPoint& previous_input,
-          const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config, PlanningClock::time_point deadline)
-      : warm_(warm), config_(config), intervals_(static_cast<Index>(warm.size()) - 1),
+          const VehicleParameters& vehicle, const TrajectoryOptimizerConfig& config,
+          const ObstacleKeys& keys, const Trajectory* trust_center, const NlpWarmStart* previous,
+          PlanningClock::time_point deadline)
+      : deadline_(deadline), warm_(warm), config_(config), intervals_(static_cast<Index>(warm.size()) - 1),
         wheelbase_(vehicle.wheelbase),
         soft_(config.collision_formulation == CollisionFormulation::MinimumPenetration),
         midpoint_fraction_(config.paper == ParkingPaper::Cdc2018 ? 0.5 : 0.0),
@@ -169,23 +171,31 @@ class Problem final : public Ipopt::TNLP {
                                    soft_ ? 0.0 : config.minimum_clearance)),
         body_g_{vehicle.wheelbase + vehicle.front_overhang, vehicle.width / 2.0,
                 vehicle.rear_overhang, vehicle.width / 2.0} {
-    guess_ = {config.nominal_step};
+    guess_ = {previous ? previous->step : config.nominal_step};
     variables_ = {{config.nominal_step * (1.0 - config.time_variation),
                    config.nominal_step * (1.0 + config.time_variation)}};
     const auto& bounds = scene.bounds();
     for (Index k = 0; k <= intervals_; ++k) {
-      if (PlanningClock::now() >= deadline) return;
+      if (PlanningClock::now() >= deadline_) return;
       const auto& p = warm[k];
       guess_.insert(guess_.end(), {p.x, p.y, p.theta, p.v});
       if (k == 0 || k == intervals_) {
         for (double v : {p.x, p.y, p.theta, p.v}) variables_.push_back({v, v});
       } else {
-        variables_.insert(variables_.end(), {{bounds.xmin, bounds.xmax}, {bounds.ymin, bounds.ymax},
-                                             {}, {-config.reverse_speed_limit, vehicle.max_velocity}});
+        Bounds x{bounds.xmin, bounds.xmax}, y{bounds.ymin, bounds.ymax}, yaw;
+        if (trust_center) {
+          const auto& center = (*trust_center)[k];
+          const double r = config.trust_translation;
+          x = {std::max(x.lower, center.x - r), std::min(x.upper, center.x + r)};
+          y = {std::max(y.lower, center.y - r), std::min(y.upper, center.y + r)};
+          yaw = {center.theta - config.trust_heading, center.theta + config.trust_heading};
+        }
+        variables_.insert(variables_.end(),
+                          {x, y, yaw, {-config.reverse_speed_limit, vehicle.max_velocity}});
       }
     }
     for (Index k = 0; k < intervals_; ++k) {
-      if (PlanningClock::now() >= deadline) return;
+      if (PlanningClock::now() >= deadline_) return;
       guess_.insert(guess_.end(), {warm[k].phi, warm[k].a});
       variables_.insert(variables_.end(), {{-vehicle.max_steering, vehicle.max_steering},
                                            {-vehicle.max_acceleration, vehicle.max_acceleration}});
@@ -220,9 +230,22 @@ class Problem final : public Ipopt::TNLP {
 
     // CDC (7) and TCST (15), (18) apply the dual constraints at the
     // interval starts. The separate fixed terminal state has no slack cost.
-    for (Index k = 0; k < intervals_; ++k) {
-      if (PlanningClock::now() >= deadline) return;
-      for (const auto& obstacle : scene.obstacles()) addObstacle(k, obstacle, vehicle);
+    physical_columns_ = variables_.size();
+    physical_rows_ = constraints_.size();
+    if (previous) start_multipliers_ = previous->physical;
+    else {
+      start_multipliers_.lower.resize(physical_columns_, 1.0);
+      start_multipliers_.upper.resize(physical_columns_, 1.0);
+      start_multipliers_.rows.resize(physical_rows_, 0.0);
+    }
+    for (const auto& key : keys) {
+      if (PlanningClock::now() >= deadline_) return;
+      const ObstacleWarmStart* saved = nullptr;
+      if (previous) {
+        const auto found = previous->obstacles.find(key);
+        if (found != previous->obstacles.end()) saved = &found->second;
+      }
+      addObstacle(key, scene.obstacles()[key.second], vehicle, saved);
     }
   }
 
@@ -249,11 +272,22 @@ class Problem final : public Ipopt::TNLP {
     return true;
   }
 
-  bool get_starting_point(Index, bool init_x, Number* x, bool init_z, Number*, Number*, Index,
-                          bool init_lambda, Number*) override {
-    if (!init_x || init_z || init_lambda) return false;
-    std::copy(guess_.begin(), guess_.end(), x);
+  bool get_starting_point(Index, bool init_x, Number* x, bool init_z, Number* z_l, Number* z_u,
+                          Index, bool init_lambda, Number* multipliers) override {
+    if (init_x) std::copy(guess_.begin(), guess_.end(), x);
+    if (init_z) {
+      std::copy(start_multipliers_.lower.begin(), start_multipliers_.lower.end(), z_l);
+      std::copy(start_multipliers_.upper.begin(), start_multipliers_.upper.end(), z_u);
+    }
+    if (init_lambda)
+      std::copy(start_multipliers_.rows.begin(), start_multipliers_.rows.end(), multipliers);
     return true;
+  }
+
+  bool intermediate_callback(Ipopt::AlgorithmMode, Index, Number, Number, Number, Number,
+                             Number, Number, Number, Number, Index, const Ipopt::IpoptData*,
+                             Ipopt::IpoptCalculatedQuantities*) override {
+    return PlanningClock::now() < deadline_;
   }
 
   bool eval_f(Index, const Number* x, bool, Number& objective) override {
@@ -309,8 +343,9 @@ class Problem final : public Ipopt::TNLP {
     return true;
   }
 
-  void finalize_solution(Ipopt::SolverReturn, Index n, const Number* x, const Number*, const Number*,
-                         Index m, const Number* g, const Number*, Number objective,
+  void finalize_solution(Ipopt::SolverReturn status, Index n, const Number* x, const Number* z_l,
+                         const Number* z_u, Index m, const Number* g, const Number* multipliers,
+                         Number objective,
                          const Ipopt::IpoptData*, Ipopt::IpoptCalculatedQuantities*) override {
     if (!std::isfinite(objective) ||
         !std::all_of(x, x + n, [](double v) { return std::isfinite(v); }) ||
@@ -340,13 +375,44 @@ class Problem final : public Ipopt::TNLP {
       }
       solution_.trajectory.push_back(p);
     }
+    if (status == Ipopt::SUCCESS || status == Ipopt::STOP_AT_ACCEPTABLE_POINT) {
+      const auto copy = [&](Index col, Index cols, Index row, Index rows) {
+        Multipliers values;
+        values.lower.assign(z_l + col, z_l + col + cols);
+        values.upper.assign(z_u + col, z_u + col + cols);
+        values.rows.assign(multipliers + row, multipliers + row + rows);
+        return values;
+      };
+      next_warm_.step = x[0];
+      next_warm_.physical = copy(0, physical_columns_, 0, physical_rows_);
+      for (const auto& collision : collisions_) {
+        const auto col = collision.column;
+        const auto cols = collision.variables;
+        auto& saved = next_warm_.obstacles[collision.key];
+        saved.pose = solution_.trajectory[collision.key.first].pose();
+        saved.geometry.assign(x + col, x + col + cols);
+        saved.ipopt = copy(col, cols, collision.row, 4);
+      }
+    }
   }
 
-  OptimizationResult takeResult() { return std::move(solution_); }
+  NlpResult takeResult() {
+    ObstacleRoundReport report;
+    report.active_pairs = collisions_.size();
+    report.geometric_dual_variables = physical_columns_ > 0
+        ? variables_.size() - physical_columns_ - slack_columns_.size() : 0;
+    report.jacobian_nonzeros = jacobian_.entries.size();
+    report.hessian_nonzeros = hessian_.entries.size();
+    return {std::move(solution_), report, std::move(next_warm_)};
+  }
 
  private:
   struct LinearEntry { Index row, column, slot; double scale; };
-  struct CollisionBlock { Index row; Block block; };
+  struct CollisionBlock {
+    Index row, column, variables;
+    ObstacleKey key;
+    Block block;
+  };
 
   Index state(Index k) const { return 1 + 4 * k; }
   Index input(Index k) const { return state(intervals_ + 1) + 2 * k; }
@@ -355,16 +421,41 @@ class Problem final : public Ipopt::TNLP {
     if (scale != 0.0) linear_.push_back({row, column, jacobian_.add(row, column), scale});
   }
 
-  void addObstacle(Index k, const ConvexObstacle& obstacle, const VehicleParameters& vehicle) {
+  void addObstacle(const ObstacleKey& key, const ConvexObstacle& obstacle,
+                   const VehicleParameters& vehicle, const ObstacleWarmStart* saved) {
+    const Index k = key.first;
     const auto& faces = obstacle.faces();
     const Index lambda = variables_.size();
     const Index mu = lambda + faces.size();
-    const auto dual = SignedDistance(warm_[k].pose(), vehicle, obstacle);
-    variables_.resize(mu + 4, {0.0, kInfinity});
-    guess_.insert(guess_.end(), dual.lambda.begin(), dual.lambda.end());
-    guess_.insert(guess_.end(), dual.mu.begin(), dual.mu.end());
-
+    const auto pose = warm_[k].pose();
     const Index row = constraints_.size();
+    // Since the next primal seed is the previous solution, its valid
+    // geometric certificate stays associated with this (knot, obstacle).
+    const bool reuse = saved && std::hypot(saved->pose.x - pose.x, saved->pose.y - pose.y) <= 1e-8 &&
+                       std::abs(saved->pose.theta - pose.theta) <= 1e-8 &&
+                       std::all_of(saved->geometry.begin(), saved->geometry.end(),
+                                   [](double v) { return std::isfinite(v) && v >= -1e-8; }) &&
+                       std::all_of(saved->ipopt.rows.begin(), saved->ipopt.rows.end(),
+                                   [](double v) { return std::isfinite(v); });
+    variables_.resize(mu + 4, {0.0, kInfinity});
+    if (reuse) {
+      guess_.insert(guess_.end(), saved->geometry.begin(), saved->geometry.end());
+      start_multipliers_.lower.insert(start_multipliers_.lower.end(), saved->ipopt.lower.begin(),
+                                      saved->ipopt.lower.end());
+      start_multipliers_.upper.insert(start_multipliers_.upper.end(), saved->ipopt.upper.begin(),
+                                      saved->ipopt.upper.end());
+      start_multipliers_.rows.insert(start_multipliers_.rows.end(), saved->ipopt.rows.begin(),
+                                     saved->ipopt.rows.end());
+    } else {
+      const auto dual = SignedDistance(pose, vehicle, obstacle);
+      guess_.insert(guess_.end(), dual.lambda.begin(), dual.lambda.end());
+      guess_.insert(guess_.end(), dual.mu.begin(), dual.mu.end());
+      if (soft_) guess_.push_back(std::max(0.0, separation_lower_ - dual.signed_distance));
+      start_multipliers_.lower.resize(mu + 4 + soft_, 1.0);
+      start_multipliers_.upper.resize(mu + 4 + soft_, 1.0);
+      start_multipliers_.rows.resize(row + 4, 0.0);
+    }
+
     const double norm_lower = config_.collision_formulation == CollisionFormulation::Distance
                                   ? -kInfinity : 1.0;
     // IPOPT accepts closed bounds. Keep the separation residual positive
@@ -375,7 +466,6 @@ class Problem final : public Ipopt::TNLP {
       const Index slack = variables_.size();
       slack_columns_.push_back(slack);
       variables_.push_back({0.0, kInfinity});
-      guess_.push_back(std::max(0.0, separation_lower_ - dual.signed_distance));
       linear(row + 3, slack, 1.0);
     }
     linear(row + 1, mu, 1.0);
@@ -386,6 +476,9 @@ class Problem final : public Ipopt::TNLP {
 
     auto& collision = collisions_.emplace_back();
     collision.row = row;
+    collision.column = lambda;
+    collision.variables = variables_.size() - lambda;
+    collision.key = key;
     auto& block = collision.block;
     block.add(state(k), 0);
     block.add(state(k) + 1, 1);
@@ -437,7 +530,11 @@ class Problem final : public Ipopt::TNLP {
     }
   }
 
+  const PlanningClock::time_point deadline_;
   const Trajectory& warm_;
+  Index physical_columns_ = 0, physical_rows_ = 0;
+  Multipliers start_multipliers_;
+  NlpWarmStart next_warm_;
   const TrajectoryOptimizerConfig& config_;
   Index intervals_;
   double wheelbase_;
@@ -458,78 +555,54 @@ class Problem final : public Ipopt::TNLP {
 
 }  // namespace
 
-OptimizationResult SolveObca(const Scene& scene, const Trajectory& warm,
-                             const TrajectoryPoint& start, const VehicleParameters& vehicle,
-                             const TrajectoryOptimizerConfig& config,
-                             PlanningClock::time_point deadline) {
-  if (PlanningClock::now() >= deadline) {
-    OptimizationResult result;
-    result.message = "Planning deadline reached";
-    return result;
+NlpResult SolveObca(const Scene& scene, const Trajectory& guess,
+                    const TrajectoryPoint& start, const VehicleParameters& vehicle,
+                    const TrajectoryOptimizerConfig& config, const ObstacleKeys& keys,
+                    const Trajectory* trust_center, const NlpWarmStart* previous,
+                    PlanningClock::time_point deadline) {
+  const auto assembly_start = PlanningClock::now();
+  Ipopt::SmartPtr<Problem> problem =
+      new Problem(scene, guess, start, vehicle, config, keys, trust_center, previous, deadline);
+  const auto assembly_end = PlanningClock::now();
+  auto status = Ipopt::User_Requested_Stop;
+  if (assembly_end < deadline) {
+    Ipopt::SmartPtr<Ipopt::IpoptApplication> app = IpoptApplicationFactory();
+    auto options = app->Options();
+    options->SetIntegerValue("print_level", 0);
+    options->SetStringValue("sb", "yes");
+    options->SetIntegerValue("max_iter", config.max_iterations);
+    options->SetNumericValue("tol", config.tolerance);
+    options->SetNumericValue("constr_viol_tol", config.tolerance);
+    options->SetNumericValue("acceptable_tol", 10.0 * config.tolerance);
+    options->SetNumericValue("acceptable_constr_viol_tol", config.tolerance);
+    options->SetNumericValue("bound_relax_factor", 0.0);
+    options->SetStringValue("mu_strategy", "adaptive");
+    if (previous) {
+      options->SetStringValue("warm_start_init_point", "yes");
+      options->SetNumericValue("warm_start_bound_push", 1e-6);
+      options->SetNumericValue("warm_start_mult_bound_push", 1e-6);
+    }
+    const double remaining = RemainingPlanningSeconds(deadline);
+    if (remaining > 0.0) {
+      options->SetNumericValue("max_wall_time", remaining);
+      status = app->Initialize();
+      if (status == Ipopt::Solve_Succeeded) status = app->OptimizeTNLP(problem);
+    }
   }
-  Ipopt::SmartPtr<Problem> problem = new Problem(scene, warm, start, vehicle, config, deadline);
-  Ipopt::SmartPtr<Ipopt::IpoptApplication> app = IpoptApplicationFactory();
-  auto options = app->Options();
-  options->SetIntegerValue("print_level", 0);
-  options->SetStringValue("sb", "yes");
-  options->SetIntegerValue("max_iter", config.max_iterations);
-  options->SetNumericValue("tol", config.tolerance);
-  options->SetNumericValue("constr_viol_tol", config.tolerance);
-  options->SetNumericValue("acceptable_tol", 10.0 * config.tolerance);
-  options->SetNumericValue("acceptable_constr_viol_tol", config.tolerance);
-  options->SetNumericValue("bound_relax_factor", 0.0);
-  options->SetStringValue("mu_strategy", "adaptive");
 
-  const double remaining = RemainingPlanningSeconds(deadline);
-  auto status = Ipopt::Maximum_WallTime_Exceeded;
-  if (remaining > 0.0) {
-    options->SetNumericValue("max_wall_time", remaining);
-    status = app->Initialize();
-    if (status == Ipopt::Solve_Succeeded) status = app->OptimizeTNLP(problem);
+  auto solved = problem->takeResult();
+  solved.report.assembly_seconds = std::chrono::duration<double>(assembly_end - assembly_start).count();
+  solved.report.ipopt_seconds = std::chrono::duration<double>(PlanningClock::now() - assembly_end).count();
+  solved.report.solver_status = solved.result.solver_status = static_cast<int>(status);
+  if (PlanningClock::now() >= deadline || status == Ipopt::Maximum_WallTime_Exceeded ||
+      status == Ipopt::User_Requested_Stop) {
+    solved.result.trajectory.clear();
+    solved.result.message = "OBCA deadline reached";
+  } else if (status != Ipopt::Solve_Succeeded && status != Ipopt::Solved_To_Acceptable_Level) {
+    solved.result.trajectory.clear();
+    solved.result.message = "IPOPT did not solve the OBCA nonlinear program";
   }
-  auto result = problem->takeResult();
-  result.solver_status = static_cast<int>(status);
-  if (PlanningClock::now() >= deadline || status == Ipopt::Maximum_WallTime_Exceeded) {
-    result.trajectory.clear();
-    result.message = "Planning deadline reached";
-    return result;
-  }
-  if (status != Ipopt::Solve_Succeeded && status != Ipopt::Solved_To_Acceptable_Level) {
-    result.trajectory.clear();
-    result.message = "IPOPT did not solve the OBCA nonlinear program";
-    return result;
-  }
-  for (const auto& p : result.trajectory) {
-    if (PlanningClock::now() >= deadline) {
-      result.trajectory.clear();
-      result.message = "Planning deadline reached";
-      return result;
-    }
-    for (const auto& obstacle : scene.obstacles()) {
-      const double distance = SignedDistance(p.pose(), vehicle, obstacle).signed_distance;
-      result.minimum_signed_distance = std::min(result.minimum_signed_distance, distance);
-    }
-  }
-  if (PlanningClock::now() >= deadline) {
-    result.trajectory.clear();
-    result.message = "Planning deadline reached";
-    return result;
-  }
-  result.collision_free_at_knots = !result.trajectory.empty() && result.minimum_signed_distance > 0.0;
-  const bool soft = config.collision_formulation == CollisionFormulation::MinimumPenetration;
-  const double tolerance = 2.0 * config.tolerance;
-  result.success = !result.trajectory.empty() && result.max_constraint_violation <= tolerance &&
-                   (soft || (result.collision_free_at_knots &&
-                             result.minimum_signed_distance >= config.minimum_clearance - tolerance));
-  if (!result.success) {
-    result.trajectory.clear();
-    result.collision_free_at_knots = false;
-    result.message = "OBCA solution failed post-solve feasibility checks";
-    return result;
-  }
-  result.message = soft ? "OBCA minimum-penetration problem solved"
-                        : "OBCA converged with clearance at all trajectory knots";
-  return result;
+  return solved;
 }
 
 }  // namespace planning_control::self_h_obca::detail

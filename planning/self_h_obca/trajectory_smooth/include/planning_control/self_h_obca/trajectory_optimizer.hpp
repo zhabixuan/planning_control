@@ -12,6 +12,8 @@ enum class CollisionFormulation {
   MinimumPenetration,  // OBCA (18), without a positive separation margin.
 };
 
+enum class ObstacleConstraintMode { Full, FixedDistance, Cumulative };
+
 struct TrajectoryOptimizerConfig {
   double nominal_step = 0.6;    // Reverse parking. Use 0.9 for parallel parking.
   double time_variation = 0.2;  // Zero fixes the sampling time.
@@ -27,6 +29,13 @@ struct TrajectoryOptimizerConfig {
   int max_iterations = 350;
   double tolerance = 1e-6;
   ParkingPaper paper = ParkingPaper::Cdc2018;
+  ObstacleConstraintMode obstacle_mode = ObstacleConstraintMode::Cumulative;
+  double screening_distance = 0.35;     // Metres beyond the separation margin.
+  double trust_translation = 1.0;       // Metres per Cartesian axis.
+  double trust_heading = 0.30;          // Radians on the unwrapped heading branch.
+  double activation_distance = 0.04;    // Metres beyond the separation margin.
+  double propagation_time = 0.75;       // Seconds on either side of a violating knot.
+  int max_sparse_rounds = 4;
 
   static TrajectoryOptimizerConfig Cdc2018(ParkingManeuver maneuver);
   static TrajectoryOptimizerConfig Tcst2021(
@@ -43,9 +52,26 @@ struct DualCertificate {
 DualCertificate SignedDistance(const Pose2d& pose, const VehicleParameters& vehicle,
                                const ConvexObstacle& obstacle);
 
+struct ObstacleRoundReport {
+  std::size_t active_pairs = 0;
+  std::size_t reference_conflicts = 0;
+  std::size_t geometric_dual_variables = 0;
+  std::size_t jacobian_nonzeros = 0;
+  std::size_t hessian_nonzeros = 0;
+  double assembly_seconds = 0.0;
+  double ipopt_seconds = 0.0;
+  int solver_status = -1;
+  bool fallback = false;
+};
+
 struct OptimizationResult {
   bool success = false;
   bool collision_free_at_knots = false;
+  std::size_t full_obstacle_pairs = 0;
+  std::size_t added_obstacle_pairs = 0;
+  double screening_seconds = 0.0;
+  double node_check_seconds = 0.0;
+  std::vector<ObstacleRoundReport> obstacle_rounds;
   Trajectory trajectory;  // Controls are defined only before the terminal knot.
   double step = 0.0;
   double final_time = 0.0;
@@ -59,7 +85,7 @@ struct OptimizationResult {
 
 class TrajectoryOptimizer {
  public:
-  TrajectoryOptimizer(VehicleParameters vehicle = WithTpcapCompetitionLimits(PaperVehicle()),
+  TrajectoryOptimizer(VehicleParameters vehicle = WithTpcapCompetitionLimits(),
                       TrajectoryOptimizerConfig config = {});
 
   // The guide is sampled at Hybrid A*'s motion resolution. Start/goal fix the

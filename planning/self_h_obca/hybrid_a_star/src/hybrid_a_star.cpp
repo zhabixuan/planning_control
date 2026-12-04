@@ -56,6 +56,28 @@ struct Boundary {
   double upper = std::numeric_limits<double>::infinity();
 };
 
+struct ObstacleBoundary {
+  AxisAlignedBox bounds;
+  std::vector<Boundary> edges;
+};
+
+AxisAlignedBox BoundaryBounds(const ConvexObstacle& obstacle) {
+  const auto& vertices = obstacle.polygonBoundary();
+  if (vertices.empty()) {
+    const double inf = std::numeric_limits<double>::infinity();
+    return {-inf, inf, -inf, inf};
+  }
+  const auto& first = vertices.front();
+  AxisAlignedBox bounds{first.x(), first.x(), first.y(), first.y()};
+  for (const auto& vertex : vertices) {
+    bounds.xmin = std::min(bounds.xmin, vertex.x());
+    bounds.xmax = std::max(bounds.xmax, vertex.x());
+    bounds.ymin = std::min(bounds.ymin, vertex.y());
+    bounds.ymax = std::max(bounds.ymax, vertex.y());
+  }
+  return bounds;
+}
+
 bool ClipLine(double slope, double offset, double& lower, double& upper) {
   if (std::abs(slope) <= 1e-12) return offset >= -kTolerance;
   if (slope > 0.0) upper = std::min(upper, offset / slope);
@@ -70,6 +92,7 @@ class SearchCollision {
       : scene_(scene), vehicle_(vehicle), sampled_(sampled), deadline_(deadline) {
     if (!sampled_) return;
     for (const auto& obstacle : scene.obstacles()) {
+      auto& boundary = boundaries_.emplace_back(ObstacleBoundary{BoundaryBounds(obstacle), {}});
       for (const auto& face : obstacle.faces()) {
         if (PlanningClock::now() >= deadline_) return;
         Boundary edge{face.offset * face.normal, Point(-face.normal.y(), face.normal.x())};
@@ -78,7 +101,7 @@ class SearchCollision {
           return ClipLine(other.normal.dot(edge.tangent), other.offset - other.normal.dot(edge.origin),
                           edge.lower, edge.upper);
         });
-        if (valid) boundaries_.push_back(edge);
+        if (valid) boundary.edges.push_back(edge);
       }
     }
   }
@@ -87,39 +110,55 @@ class SearchCollision {
     if (PlanningClock::now() >= deadline_ || !scene_.searchBounds().contains(pose.x, pose.y)) return true;
     if (!sampled_) return scene_.overlapsVehicle(pose, vehicle_);
 
-    constexpr double resolution = 0.1;
     const Point forward(std::cos(pose.theta), std::sin(pose.theta));
     const Point left(-forward.y(), forward.x());
     const Point center(pose.x, pose.y);
     const double front = vehicle_.wheelbase + vehicle_.front_overhang;
     const double width = vehicle_.width / 2.0;
-    for (const auto& edge : boundaries_) {
-      const Point relative = edge.origin - center;
-      const double x = forward.dot(relative), y = left.dot(relative);
-      const double dx = forward.dot(edge.tangent), dy = left.dot(edge.tangent);
-      double low = edge.lower, high = edge.upper;
-      if (!ClipLine(dx, front - x, low, high) ||
-          !ClipLine(-dx, vehicle_.rear_overhang + x, low, high) ||
-          !ClipLine(dy, width - y, low, high) || !ClipLine(-dy, width + y, low, high))
+    const Point front_center = center + front * forward;
+    const Point rear_center = center - vehicle_.rear_overhang * forward;
+    const Point half_width = width * left.cwiseAbs();
+    const Point lower = front_center.cwiseMin(rear_center) - half_width;
+    const Point upper = front_center.cwiseMax(rear_center) + half_width;
+    // Disjoint boxes cannot contain a boundary sample in the rectangle.
+    for (const auto& obstacle : boundaries_) {
+      const auto& box = obstacle.bounds;
+      if (box.xmax < lower.x() - kTolerance || box.xmin > upper.x() + kTolerance ||
+          box.ymax < lower.y() - kTolerance || box.ymin > upper.y() + kTolerance)
         continue;
-      if (low == edge.lower || high == edge.upper) return true;  // A finite edge endpoint.
-
-      // Check the evenly spaced boundary samples inside the intersection with
-      // the vehicle rectangle, including samples on unbounded obstacle faces.
-      const double origin = std::isfinite(edge.lower) ? edge.lower :
-                            std::isfinite(edge.upper) ? edge.upper : 0.0;
-      const double first = std::ceil((low - origin - kTolerance) / resolution);
-      if (origin + first * resolution <= high + kTolerance) return true;
+      for (const auto& edge : obstacle.edges)
+        if (hitsEdge(edge, center, forward, left, front, width)) return true;
     }
     return false;
   }
 
  private:
+  bool hitsEdge(const Boundary& edge, const Point& center, const Point& forward,
+                const Point& left, double front, double width) const {
+    constexpr double resolution = 0.1;
+    const Point relative = edge.origin - center;
+    const double x = forward.dot(relative), y = left.dot(relative);
+    const double dx = forward.dot(edge.tangent), dy = left.dot(edge.tangent);
+    double low = edge.lower, high = edge.upper;
+    if (!ClipLine(dx, front - x, low, high) ||
+        !ClipLine(-dx, vehicle_.rear_overhang + x, low, high) ||
+        !ClipLine(dy, width - y, low, high) || !ClipLine(-dy, width + y, low, high))
+      return false;
+    if (low == edge.lower || high == edge.upper) return true;  // A finite edge endpoint.
+
+    // Check the evenly spaced boundary samples inside the intersection with
+    // the vehicle rectangle, including samples on unbounded obstacle faces.
+    const double origin = std::isfinite(edge.lower) ? edge.lower :
+                          std::isfinite(edge.upper) ? edge.upper : 0.0;
+    const double first = std::ceil((low - origin - kTolerance) / resolution);
+    return origin + first * resolution <= high + kTolerance;
+  }
+
   const Scene& scene_;
   const VehicleParameters& vehicle_;
   bool sampled_;
   PlanningClock::time_point deadline_;
-  std::vector<Boundary> boundaries_;
+  std::vector<ObstacleBoundary> boundaries_;
 };
 
 double EdgeCost(const HybridAStarConfig& config, double length, double steering, int direction,

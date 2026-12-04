@@ -1,0 +1,81 @@
+case,method,attempts,guide_runs,native_runs,has_output_runs,native_arrived_runs,geometry_pass_in_budget_runs,knot_overlap_runs,inter_knot_overlap_runs,timeout_runs,search_ms,optimization_ms,planning_ms,total_ms,goal_position_m,goal_angle_rad,goal_speed_mps,example_status
+1,h_obca,3,3,3,3,3,0,0,3,0,4.56889,49.735438,54.393005,54.472735,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+1,liom,3,0,0,0,0,0,0,0,0,0.001883,,0.001883,0.133272,,,,start or goal is in collision
+1,tdr_obca,3,3,3,3,0,0,0,3,0,9.421124,126.270512,135.730339,135.904839,0.019252145287720807,0.05287836652625083,0.04290647526782654,TDR-OBCA converged with clearance at all trajectory knots
+1,tpckc,3,3,3,3,3,0,0,3,0,5.988891,2771.57011,2777.559001,2777.630165,0.0,0.0,0.0,TPCKC final trial passed V2P
+2,h_obca,3,3,3,3,3,0,0,3,0,9.205428,110.16857,119.493863,119.584364,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+2,liom,3,0,0,0,0,0,0,0,0,6651.874515,,6651.874515,6652.048825,,,,Hybrid A* exhausted its search budget
+2,tdr_obca,3,3,3,3,3,0,0,3,0,11.337953,143.320907,154.579021,154.660565,0.026226845265171564,2.213859096045212e-10,0.0550001637042055,TDR-OBCA converged with clearance at all trajectory knots
+2,tpckc,3,3,3,3,3,0,0,3,0,35.103541,456.677015,491.780556,491.855638,0.0,0.0,0.0,TPCKC final trial passed V2P
+3,h_obca,3,3,3,3,3,0,0,3,0,14.743145,251.391807,266.078036,266.160783,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+3,liom,3,0,0,0,0,0,0,0,0,0.001984,,0.001984,0.129505,,,,start or goal is in collision
+3,tdr_obca,3,3,3,3,3,0,0,3,0,68.635118,206.307219,271.970125,272.061297,0.030928433470479258,3.646341562024702e-11,0.06331068687777612,TDR-OBCA converged with clearance at all trajectory knots
+3,tpckc,3,3,3,3,3,0,0,3,0,57.039907,768.820363,825.86027,825.93454,0.0,0.0,0.0,TPCKC final trial passed V2P
+4,h_obca,3,3,3,3,3,0,0,3,0,5.020563,375.426413,380.619521,380.772261,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+4,liom,3,0,0,0,0,0,0,0,0,0.002264,,0.002264,0.204917,,,,start or goal is in collision
+4,tdr_obca,3,3,3,3,0,0,0,3,0,5.010473,422.541955,427.56668499999995,427.739321,0.09722040855348567,0.0684139486988602,0.0031429623154251153,TDR-OBCA converged with clearance at all trajectory knots
+4,tpckc,3,3,3,3,3,0,0,3,0,2.956324,1953.971336,1956.88027,1957.00746,0.0,0.0,0.0,TPCKC final trial passed V2P
+5,h_obca,3,3,3,3,3,3,0,0,0,7.460781,1247.942858,1255.366169,1255.597705,0.0,2.4492935982947064e-16,0.0,OBCA converged with clearance at all trajectory knots
+5,liom,3,0,0,0,0,0,0,0,0,0.002584,,0.002584,0.234963,,,,start or goal is in collision
+5,tdr_obca,3,3,0,0,0,0,0,0,0,7.349251,3927.425273,3934.774524,3934.965666,,,,IPOPT did not solve the TDR-OBCA nonlinear program
+5,tpckc,3,3,3,3,3,3,0,0,0,3.065099,71.704792,74.766856,74.950974,0.0,2.4492935982947064e-16,0.0,TPCKC final trial passed V2P
+6,h_obca,3,3,3,3,3,3,0,0,0,15.213375,533.901461,548.118745,548.26976,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+6,liom,3,0,0,0,0,0,0,0,0,0.001944,,0.001944,0.191461,,,,start or goal is in collision
+6,tdr_obca,3,3,3,3,0,0,0,3,0,19.465394,468.236383,487.529003,487.686686,0.14829927277650048,0.006328787968465587,0.30074503673917385,TDR-OBCA converged with clearance at all trajectory knots
+6,tpckc,3,3,3,3,3,0,0,3,0,15.697137,531.236918,546.9179559999999,547.037562,0.0,0.0,0.0,TPCKC final trial passed V2P
+7,h_obca,3,0,0,0,0,0,0,0,0,7537.66781,,7537.66781,7537.745116,,,,Hybrid A* reached its expansion limit
+7,liom,3,0,0,0,0,0,0,0,0,0.001984,,0.001984,0.111801,,,,start or goal is in collision
+7,tdr_obca,3,0,0,0,0,0,0,0,0,9593.308071,,9593.308071,9593.397509,,,,Hybrid A* reached its expansion limit
+7,tpckc,3,0,0,0,0,0,0,0,0,6270.079959,,6270.079959,6270.163888,,,,TPCKC Hybrid A* exhausted the search
+8,h_obca,3,3,3,3,3,0,0,3,0,5.420258,141.515505,146.96035899999998,147.049327,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+8,liom,3,0,0,0,0,0,0,0,0,0.002374,,0.002374,0.127942,,,,start or goal is in collision
+8,tdr_obca,3,3,3,3,3,0,0,3,0,7.314536,88.308327,95.62286300000001,95.69041,0.020644033478665058,6.273093156039522e-11,0.04331133987949261,TDR-OBCA converged with clearance at all trajectory knots
+8,tpckc,3,3,3,3,3,0,0,3,0,20.260619,819.4133,839.6739190000001,839.74884,0.0,2.220446049250313e-16,0.0,TPCKC final trial passed V2P
+9,h_obca,3,3,3,3,3,0,0,3,0,99.007866,200.251084,300.14342999999997,300.28628,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+9,liom,3,0,0,0,0,0,0,0,0,0.002465,,0.002465,0.116069,,,,start or goal is in collision
+9,tdr_obca,3,3,3,3,3,3,0,0,0,116.347077,88.700988,205.048065,205.130101,0.01652394239586103,5.373188492723865e-11,0.03694942685288136,TDR-OBCA converged with clearance at all trajectory knots
+9,tpckc,3,3,3,3,3,0,0,3,0,159.103248,395.569765,554.678623,554.747755,0.0,0.0,0.0,TPCKC final trial passed V2P
+10,h_obca,3,3,3,3,3,0,0,3,0,7.758944,892.11528,899.842284,899.926465,0.0,2.4492935982947064e-16,0.0,OBCA converged with clearance at all trajectory knots
+10,liom,3,3,3,3,3,3,0,0,0,449.056059,1612.542206,2057.258057,2057.46626,0.0,3.2218058214856934e-06,0.0,Algorithm 3 converged
+10,tdr_obca,3,3,3,3,0,0,0,3,0,12.565263,745.6486,758.245783,758.362273,0.02811926352273036,0.05635088141438451,0.05247923719462645,TDR-OBCA converged with clearance at all trajectory knots
+10,tpckc,3,3,3,3,3,0,0,3,0,4.227956,447.831927,452.36028,452.469025,0.0,0.0,0.0,TPCKC final trial passed V2P
+11,h_obca,3,3,3,3,3,0,0,3,0,8.566019,122.599751,131.16577,131.262624,0.0,2.4492935982947064e-16,0.0,OBCA converged with clearance at all trajectory knots
+11,liom,3,3,3,3,3,3,0,0,0,161.230503,2471.0761,2631.519569,2631.70509,0.0,5.850096192058838e-10,0.0,Algorithm 3 converged
+11,tdr_obca,3,3,3,3,3,0,0,3,0,11.825144,120.563468,132.388612,132.500915,0.02518287938935591,0.0423395840008525,0.05179476578134845,TDR-OBCA converged with clearance at all trajectory knots
+11,tpckc,3,3,3,3,3,0,0,3,0,5.064896,160.012927,165.077823,165.17688,0.0,0.0,0.0,TPCKC final trial passed V2P
+12,h_obca,3,3,3,3,3,0,0,3,0,3.129602,1392.771495,1395.901097,1395.999472,0.0,2.4492935982947064e-16,0.0,OBCA converged with clearance at all trajectory knots
+12,liom,3,3,3,3,3,3,0,0,0,25.88973,1633.250632,1658.877295,1659.012181,0.0,5.499548274556787e-07,0.0,Algorithm 3 converged
+12,tdr_obca,3,3,3,3,3,0,0,3,0,3.287119,343.634263,346.796566,346.901434,0.017248064942132758,0.01497415316454933,0.044080211983262035,TDR-OBCA converged with clearance at all trajectory knots
+12,tpckc,3,3,3,3,3,0,0,3,0,3.886291,104.267226,108.07176199999999,108.160264,0.0,0.0,0.0,TPCKC final trial passed V2P
+13,h_obca,3,3,3,3,3,0,0,3,0,7.476522,92.19607,99.72596200000001,99.828887,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+13,liom,3,0,0,0,0,0,0,0,0,0.001964,,0.001964,0.109887,,,,start or goal is in collision
+13,tdr_obca,3,3,3,3,3,0,0,3,0,7.649558,215.178669,222.78236,222.871408,0.03181460751270328,0.03468897937253068,0.013372725725827709,TDR-OBCA converged with clearance at all trajectory knots
+13,tpckc,3,3,3,3,3,0,0,3,0,7.256516,4780.612082,4787.915427,4787.986982,0.0,0.0,0.0,TPCKC final trial passed V2P
+14,h_obca,3,3,3,3,3,0,0,3,0,12.160449,97.378255,109.538704,109.624145,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+14,liom,3,0,0,0,0,0,0,0,0,0.002455,,0.002455,0.140365,,,,start or goal is in collision
+14,tdr_obca,3,3,3,3,3,0,0,3,0,17.627844,326.628649,344.219845,344.372975,0.028253748881779783,6.402760461821089e-07,0.06099803105259616,TDR-OBCA converged with clearance at all trajectory knots
+14,tpckc,3,3,0,0,0,0,0,0,0,36.002329,6778.290211,6813.439552000001,6813.512659,,,,TPCKC intermediate NLP failed (IPOPT -1)
+15,h_obca,3,3,3,3,3,0,0,3,0,147.715657,154.227381,301.117123,301.219026,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+15,liom,3,0,0,0,0,0,0,0,0,0.003076,,0.003076,0.119326,,,,start or goal is in collision
+15,tdr_obca,3,3,3,3,3,0,0,3,0,82.771911,239.092015,322.224176,322.298006,0.026844666209294137,5.10191640434865e-07,0.05894492779127537,TDR-OBCA converged with clearance at all trajectory knots
+15,tpckc,3,3,3,3,3,0,0,3,0,133.38785,1644.098293,1777.486143,1777.895146,0.0,0.0,0.0,TPCKC final trial passed V2P
+16,h_obca,3,3,3,3,3,0,0,3,0,18.549494,983.966769,1002.516263,1002.630791,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+16,liom,3,3,3,3,3,3,0,0,0,26.068188,2337.866837,2363.935025,2364.104645,0.0,0.0002460398092707372,0.0,Algorithm 3 converged
+16,tdr_obca,3,3,3,3,0,0,0,0,0,34.762589,678.661484,713.424073,713.539481,0.11379408865737536,0.34516633043510747,0.23623067761650138,TDR-OBCA converged with clearance at all trajectory knots
+16,tpckc,3,3,0,0,0,0,0,0,0,11.412485,5618.005406,5629.530043000001,5629.612859,,,,TPCKC intermediate NLP failed (IPOPT -1)
+17,h_obca,3,3,3,3,3,3,0,0,0,3.837718,584.423392,588.238137,588.36732,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+17,liom,3,0,0,0,0,0,0,0,0,0.002495,,0.002495,0.185861,,,,start or goal is in collision
+17,tdr_obca,3,3,3,3,0,0,0,3,0,3.827108,209.00987,212.8273,212.968618,0.06053987368908536,0.009575518852094511,0.13469364841754108,TDR-OBCA converged with clearance at all trajectory knots
+17,tpckc,3,3,3,3,3,3,0,0,0,2.244249,38.042415,40.286664,40.387755,0.0,0.0,0.0,TPCKC final trial passed V2P
+18,h_obca,3,3,3,3,3,0,0,3,0,35.54803,545.507702,580.148602,580.314335,0.0,0.0,0.0,OBCA converged with clearance at all trajectory knots
+18,liom,3,3,3,3,3,3,0,0,0,23.046288,3799.582318,3822.8838690000002,3823.11784,0.0,3.266848643512788e-05,0.0,Algorithm 3 converged
+18,tdr_obca,3,3,3,3,0,0,0,3,0,48.12689,3501.090157,3549.217047,3549.38709,0.08977284892244325,0.05857633706469656,0.19382574332547947,TDR-OBCA converged with clearance at all trajectory knots
+18,tpckc,3,3,3,3,3,0,0,3,0,12.263032,1404.873883,1417.136915,1417.240291,0.0,0.0,0.0,TPCKC final trial passed V2P
+19,h_obca,3,3,0,0,0,0,0,0,3,7175.561652,7938.453317,15109.46939,15109.746263,,,,Planning deadline reached
+19,liom,3,0,0,0,0,0,0,0,0,0.002375,,0.002375,0.39663,,,,start or goal is in collision
+19,tdr_obca,3,0,0,0,0,0,0,0,3,15003.856572,,15003.856572,15004.114619,,,,Hybrid A* deadline reached
+19,tpckc,3,3,0,0,0,0,0,0,3,926.952909,14083.566251,15018.070210999998,15018.299844,,,,Planning deadline reached
+20,h_obca,3,3,3,3,3,0,0,3,0,35.069499,5519.334446,5554.709019,5554.869123,0.0,2.4492935982947064e-16,0.0,OBCA converged with clearance at all trajectory knots
+20,liom,3,0,0,0,0,0,0,0,0,0.001783,,0.001783,0.236636,,,,start or goal is in collision
+20,tdr_obca,3,3,3,3,0,0,0,3,0,47.124508,3094.981308,3142.105816,3142.238235,0.1293422705000174,0.046706902651056724,0.007184442879677355,TDR-OBCA converged with clearance at all trajectory knots
+20,tpckc,3,3,3,3,3,0,0,3,0,8.635912,2693.414681,2702.0505930000004,2702.156673,0.0,0.0,0.0,TPCKC final trial passed V2P

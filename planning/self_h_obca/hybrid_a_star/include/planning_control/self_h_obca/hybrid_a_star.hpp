@@ -19,7 +19,7 @@ struct HybridAStarConfig {
 
 class HybridAStar {
  public:
-  HybridAStar(VehicleParameters vehicle = WithTpcapCompetitionLimits(PaperVehicle()), HybridAStarConfig config = {});
+  HybridAStar(VehicleParameters vehicle = WithTpcapCompetitionLimits(), HybridAStarConfig config = {});
   PlanResult plan(const Scene& scene, const Pose2d& start, const Pose2d& goal,
                   PlanningClock::time_point deadline = PlanningClock::time_point::max()) const;
 

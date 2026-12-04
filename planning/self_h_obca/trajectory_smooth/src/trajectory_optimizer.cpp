@@ -1,6 +1,7 @@
 #include "planning_control/self_h_obca/trajectory_optimizer.hpp"
 
 #include "../../src/validation.hpp"
+#include "../../src/geometry.hpp"
 #include "obca_internal.hpp"
 
 namespace planning_control::self_h_obca {
@@ -48,7 +49,11 @@ TrajectoryOptimizer::TrajectoryOptimizer(VehicleParameters vehicle, TrajectoryOp
       !detail::Positive(config_.warm_start_acceleration) ||
       !detail::Positive(config_.reverse_speed_limit) || !detail::Nonnegative(config_.minimum_clearance) ||
       !detail::Nonnegative(config_.time_weight) || !detail::Nonnegative(config_.penetration_weight) ||
-      config_.max_iterations <= 0 || !detail::Positive(10.0 * config_.tolerance))
+      config_.max_iterations <= 0 || !detail::Positive(10.0 * config_.tolerance) ||
+      !detail::Nonnegative(config_.screening_distance) ||
+      !detail::Positive(config_.trust_translation) || !detail::Positive(config_.trust_heading) ||
+      !detail::Nonnegative(config_.activation_distance) ||
+      !detail::Nonnegative(config_.propagation_time) || config_.max_sparse_rounds <= 0)
     throw std::invalid_argument("Invalid H-OBCA optimizer configuration");
   if (!IsPositiveSemidefinite(config_.input_weights) ||
       !IsPositiveSemidefinite(config_.input_rate_weights))
@@ -82,18 +87,17 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
   }
   const bool soft = config_.collision_formulation == CollisionFormulation::MinimumPenetration;
   if (!soft) {
-    for (const auto& obstacle : scene.obstacles()) {
-      const double start_clearance = SignedDistance(start.pose(), vehicle_, obstacle).signed_distance;
-      const double goal_clearance = SignedDistance(goal.pose(), vehicle_, obstacle).signed_distance;
-      const double clearance = std::min(start_clearance, goal_clearance);
-      if (clearance <= 0.0 || clearance < config_.minimum_clearance - config_.tolerance) {
-        result.message = "A fixed endpoint does not meet the OBCA clearance requirement";
-        return result;
-      }
+    const detail::ObstacleIndex index(scene);
+    const double clearance = std::min(index.clearance(detail::VehicleRectangle(start.pose(), vehicle_)),
+                                      index.clearance(detail::VehicleRectangle(goal.pose(), vehicle_)));
+    const double required = std::max(10.0 * config_.tolerance, config_.minimum_clearance);
+    if (clearance < required - 2.0 * config_.tolerance) {
+      result.message = "A fixed endpoint does not meet the OBCA clearance requirement";
+      return result;
     }
   }
   const auto warm = detail::BuildWarmStart(guide, start, goal, vehicle_, config_);
-  return detail::SolveObca(scene, warm, start, vehicle_, config_, deadline);
+  return detail::SolveWithObstacleConstraints(scene, warm, start, vehicle_, config_, deadline);
 }
 
 }  // namespace planning_control::self_h_obca
