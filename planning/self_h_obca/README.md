@@ -85,6 +85,17 @@ PYTHONDONTWRITEBYTECODE=1 python3 examples/run_self_h_obca_gear_validation.py \
 
 See the [TPCAP2022 gear validation](../../docs/self_h_obca_improvement2_tpcap2022_results.md) for the acceptance results.
 
+## Backend-triggered guide search
+
+The default hard adaptive `ParkingPlanner` delivers the first guide that passes optimization and continuous replay. It resumes Hybrid A* after an unsuccessful solve and can try up to three distinct guides under the same task deadline. The auxiliary queue keeps arrival gear and steering labels near the goal. Local fine primitives and goal-side Reeds–Shepp connections help at tight entrances. Candidate guides must pass a full-rectangle sweep of their constant-steering arcs. Guide selection uses gear changes and the obstacle identified by a failed replay. `ParkingPlan::guides` records each candidate, the selection reason and the optimization outcome.
+
+Set the fourth constructor argument to `GuideStrategy::LegacySingle`, `LabeledSingle`, `GeometricOrder` or `BackendFeedback` to reproduce the four ablations. Paper configurations use the legacy single guide. The validation script runs the official 20 TPCAP2022 cases and fixed start perturbations with independent replay.
+
+```sh
+python3 examples/run_self_h_obca_guide_validation.py --repeat 3 \
+  --output output/self_h_obca_improvement4_tpcap2022
+```
+
 ## Original paper regression
 
 ```sh

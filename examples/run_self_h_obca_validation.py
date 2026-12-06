@@ -30,6 +30,13 @@ GEAR_FIELDS = PLANNER_FIELDS + (
     "native_goal_speed seed_durations_s message"
 ).split()
 GEAR_ROUND_FIELDS = [*ROUND_FIELDS, "iterations"]
+GUIDE_FIELDS = PLANNER_FIELDS + (
+    "first_delivery_s candidates delivered_candidate delivered_attempt first_failure search_message message"
+).split()
+GUIDE_CANDIDATE_FIELDS = (
+    "candidate attempt expanded reverse_entry guide_s clearance_m budget_s solve_s accepted "
+    "failure obstacle reason gears corridor switches message"
+).split()
 INTEGRATED_ROUND_FIELDS = [*ROUND_FIELDS, "full_pairs"]
 
 
@@ -135,6 +142,12 @@ def run_one(args, env, group, case, remote, layout, run, mode):
     if mode.startswith("gear_"):
         fields = GEAR_FIELDS
         round_fields = GEAR_ROUND_FIELDS
+    elif mode.startswith("guide_"):
+        fields = GUIDE_FIELDS
+        candidates = [r[1:] for r in rounds if r and r[0] == "guide"]
+        if len(result) != len(fields) or any(len(r) != len(GUIDE_CANDIDATE_FIELDS) for r in candidates):
+            raise RuntimeError(f"Unexpected guide benchmark output for {cmd}")
+        return dict(zip(fields, result)), [dict(zip(GUIDE_CANDIDATE_FIELDS, r)) for r in candidates]
     elif mode.startswith(("mesh_", "integrated_")):
         fields = MESH_FIELDS
         if mode.startswith("integrated_"):

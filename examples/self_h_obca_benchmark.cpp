@@ -233,6 +233,17 @@ const char* SweepName(h::SweepStatus status) {
   return "not_checked";
 }
 
+const char* FailureName(h::OptimizationFailure failure) {
+  switch (failure) {
+    case h::OptimizationFailure::None: return "none";
+    case h::OptimizationFailure::Input: return "input";
+    case h::OptimizationFailure::TimeSeed: return "time_seed";
+    case h::OptimizationFailure::Solve: return "solve";
+    case h::OptimizationFailure::Replay: return "sweep";
+  }
+  return "unknown";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -289,7 +300,7 @@ int main(int argc, char** argv) try {
     task.start.theta += layout * 2.0 * kPi;
     task.goal.theta -= layout * 2.0 * kPi;
   }
-  if (std::string(argv[7]) == "gear_pressure") {
+  if (std::string(argv[7]) == "gear_pressure" || std::string(argv[7]) == "guide_pressure") {
     task.start.x += 0.1 * layout * std::cos(task.start.theta);
     task.start.y += 0.1 * layout * std::sin(task.start.theta);
   }
@@ -315,7 +326,9 @@ int main(int argc, char** argv) try {
       mode != "gear_jerk" && mode != "gear_hard" && mode != "gear_tdr")
     throw std::invalid_argument("Unknown gear benchmark mode");
   const bool tdr_comparison = mode == "gear_tdr";
-  const bool adaptive_planner = mode == "adaptive_planner" || (gear_comparison && !tdr_comparison);
+  const bool guide_comparison = mode.rfind("guide_", 0) == 0;
+  const bool adaptive_planner = mode == "adaptive_planner" || (gear_comparison && !tdr_comparison) ||
+                                guide_comparison;
   const bool planner_mode = mode == "planner" || adaptive_planner;
   const bool diagnose_mesh = mode == "mesh_diagnose" || mode == "mesh_diagnose_full" ||
                              mode == "integrated_diagnose" || integrated_fine;
@@ -329,6 +342,7 @@ int main(int argc, char** argv) try {
   PlanningClock::time_point searched;
   PlanResult coarse;
   h::OptimizationResult result;
+  h::ParkingPlan plan;
   bool resampled_retry = false;
   if (planner_mode) {
     h::TrajectoryOptimizerConfig config;
@@ -338,8 +352,15 @@ int main(int argc, char** argv) try {
     if (mode == "gear_legacy") config.warm_start_mode = h::WarmStartMode::Legacy;
     if (mode == "gear_trapezoidal") config.warm_start_mode = h::WarmStartMode::GearTrapezoidal;
     if (mode == "gear_jerk") config.warm_start_mode = h::WarmStartMode::GearJerk;
-    const h::ParkingPlanner planner(vehicle, {}, config);
-    auto plan = planner.plan(scene, task.start, task.goal, deadline);
+    auto strategy = gear_comparison ? h::GuideStrategy::LegacySingle : h::GuideStrategy::BackendFeedback;
+    if (guide_comparison) {
+      if (mode == "guide_legacy") strategy = h::GuideStrategy::LegacySingle;
+      else if (mode == "guide_labeled") strategy = h::GuideStrategy::LabeledSingle;
+      else if (mode == "guide_geometry") strategy = h::GuideStrategy::GeometricOrder;
+      else if (mode != "guide_feedback") throw std::invalid_argument("Unknown guide benchmark mode");
+    }
+    const h::ParkingPlanner planner(vehicle, {}, config, strategy);
+    plan = planner.plan(scene, task.start, task.goal, deadline);
     searched = loaded + std::chrono::duration_cast<PlanningClock::duration>(
         std::chrono::duration<double>(plan.search_seconds));
     coarse = std::move(plan.coarse);
@@ -432,7 +453,7 @@ int main(int argc, char** argv) try {
       replay.maximum_heading_deviation, replay.maximum_speed_deviation}) <= 1e-4;
   const bool strict = result.success && replay.success && consistent && ended <= deadline;
   if (trajectory_file) WriteTrajectory(trajectory_file, coarse, result.trajectory,
-                                       gear_comparison ? &result.switch_knots : nullptr);
+                                       gear_comparison || guide_comparison ? &result.switch_knots : nullptr);
   std::size_t peak = 0, fallbacks = 0;
   for (const auto& round : result.obstacle_rounds) {
     peak = std::max(peak, round.fallback ? result.full_obstacle_pairs : round.active_pairs);
@@ -498,6 +519,16 @@ int main(int argc, char** argv) try {
       std::cout << w.interval << ':' << w.obstacle << ':' << w.time << ':' << SweepName(w.status) << '|';
     std::cout << ',' << result.message;
   }
+  if (guide_comparison) {
+    const auto first = std::find_if(plan.guides.begin(), plan.guides.end(),
+                                    [](const auto& guide) { return guide.attempt == 1; });
+    const auto first_failure = !coarse.success ? "search" :
+        first != plan.guides.end() ? FailureName(first->failure) : FailureName(result.failure);
+    std::cout << ',' << (strict ? Seconds(began, loaded) + plan.first_delivery_seconds : -1.0)
+              << ',' << (mode == "guide_legacy" ? static_cast<std::size_t>(coarse.success) : plan.guides.size())
+              << ',' << plan.delivered_candidate << ',' << plan.delivered_attempt << ',' << first_failure
+              << ',' << plan.search_message << ',' << result.message;
+  }
   std::cout << '\n';
   for (std::size_t i = 0; i < result.obstacle_rounds.size(); ++i) {
     const auto& round = result.obstacle_rounds[i];
@@ -508,6 +539,22 @@ int main(int argc, char** argv) try {
     if (gear_comparison) std::cout << ',' << round.iterations;
     if (integrated) std::cout << ',' << round.full_pairs;
     std::cout << '\n';
+  }
+  if (guide_comparison) {
+    for (const auto& guide : plan.guides) {
+      std::cout << "guide," << guide.candidate << ',' << guide.attempt << ',' << guide.expanded_nodes
+                << ',' << guide.reverse_entry << ',' << guide.guide_seconds << ',' << guide.clearance
+                << ',' << guide.budget_seconds << ',' << guide.solve_seconds << ',' << guide.accepted
+                << ',' << FailureName(guide.failure) << ',';
+      if (guide.obstacle < scene.obstacles().size()) std::cout << guide.obstacle;
+      std::cout << ',' << guide.reason << ',';
+      for (int gear : guide.gears) std::cout << (gear > 0 ? '+' : '-');
+      std::cout << ',';
+      for (int side : guide.corridor) std::cout << side << '|';
+      std::cout << ',';
+      for (const auto& pose : guide.switches) std::cout << pose.x << ':' << pose.y << ':' << pose.theta << '|';
+      std::cout << ',' << guide.message << '\n';
+    }
   }
   return 0;
 } catch (const std::exception& error) {

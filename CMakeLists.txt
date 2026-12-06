@@ -52,6 +52,7 @@ target_link_libraries(planning_control PUBLIC
 target_compile_options(planning_control PRIVATE -Wall -Wextra -Wpedantic)
 
 add_library(planning_self_h_obca
+  planning/self_h_obca/src/parking_planner.cpp
   planning/self_h_obca/src/scene.cpp
   planning/self_h_obca/src/geometry.cpp
   planning/self_h_obca/src/replay.cpp
@@ -131,4 +132,7 @@ if(BUILD_TESTING)
   add_executable(self_h_obca_improvement3_tests tests/self_h_obca_improvement3_tests.cpp)
   target_link_libraries(self_h_obca_improvement3_tests PRIVATE planning_self_h_obca)
   add_test(NAME self_h_obca_improvement3_tests COMMAND self_h_obca_improvement3_tests)
+  add_executable(self_h_obca_improvement4_tests tests/self_h_obca_improvement4_tests.cpp)
+  target_link_libraries(self_h_obca_improvement4_tests PRIVATE planning_self_h_obca)
+  add_test(NAME self_h_obca_improvement4_tests COMMAND self_h_obca_improvement4_tests)
 endif()

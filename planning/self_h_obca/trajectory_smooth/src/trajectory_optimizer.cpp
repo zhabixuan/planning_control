@@ -74,6 +74,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
   deadline = CapPlanningDeadline(deadline);
   OptimizationResult result;
   if (PlanningClock::now() >= deadline) {
+    result.failure = OptimizationFailure::Input;
     result.message = "Planning deadline reached";
     return result;
   }
@@ -83,12 +84,14 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
   };
   if (!valid_state(start) || !valid_state(goal) ||
       !std::isfinite(start.phi) || !std::isfinite(start.a)) {
+    result.failure = OptimizationFailure::Input;
     result.message = "Invalid H-OBCA start or goal state";
     return result;
   }
   if (!guide.success || guide.path.empty() ||
       !std::all_of(guide.path.begin(), guide.path.end(), detail::FinitePose) ||
       !Matches(guide.path.front(), start) || !Matches(guide.path.back(), goal)) {
+    result.failure = OptimizationFailure::Input;
     result.message = "H-OBCA requires a finite coarse path connecting the supplied poses";
     return result;
   }
@@ -99,6 +102,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
                                       index.clearance(detail::VehicleRectangle(goal.pose(), vehicle_)));
     const double required = std::max(10.0 * config_.tolerance, config_.minimum_clearance);
     if (clearance < required - 2.0 * config_.tolerance) {
+      result.failure = OptimizationFailure::Input;
       result.message = "A fixed endpoint does not meet the OBCA clearance requirement";
       return result;
     }
@@ -112,6 +116,7 @@ OptimizationResult TrajectoryOptimizer::optimize(const Scene& scene, const PlanR
       auto seed = detail::BuildTemporalSeed(scene, guide, start, goal, vehicle_, config_, cutoff, retime);
       if (seed.knots.empty()) {
         OptimizationResult failed;
+        failed.failure = OptimizationFailure::TimeSeed;
         failed.message = "Could not time-parameterize the guide's gear segments";
         return failed;
       }

@@ -174,6 +174,7 @@ OptimizationResult SolveOnMesh(const Scene& scene, Trajectory seed, const Trajec
       }
     }
     result.success = false;
+    result.failure = OptimizationFailure::Replay;
     result.trajectory.clear();
     result.message = replay.timed_out ? "OBCA deadline reached during continuous replay"
         : (replay.witnesses.empty() ? "OBCA trajectory did not pass control replay"
@@ -197,6 +198,8 @@ OptimizationResult SolveOnMesh(const Scene& scene, Trajectory seed, const Trajec
   result.screening_seconds = history.screening_seconds;
   result.node_check_seconds = history.node_check_seconds;
   result.added_obstacle_pairs = history.added_obstacle_pairs;
+  if (!result.success && result.failure == OptimizationFailure::None)
+    result.failure = OptimizationFailure::Solve;
   return result;
 }
 

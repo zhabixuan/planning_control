@@ -15,6 +15,7 @@ enum class CollisionFormulation {
 enum class ObstacleConstraintMode { Full, FixedDistance, Cumulative };
 enum class MeshMode { Paper, Fixed, Diagnose, Adaptive };
 enum class WarmStartMode { Legacy, GearTrapezoidal, GearJerk, GearJerkHard };
+enum class OptimizationFailure { None, Input, TimeSeed, Solve, Replay };
 
 struct TrajectoryOptimizerConfig {
   double nominal_step = 0.6;    // Reverse parking. Use 0.9 for parallel parking.
@@ -77,6 +78,7 @@ struct ObstacleRoundReport {
 
 struct OptimizationResult {
   bool success = false;
+  OptimizationFailure failure = OptimizationFailure::None;
   bool collision_free_at_knots = false;
   std::size_t full_obstacle_pairs = 0;
   std::size_t added_obstacle_pairs = 0;
