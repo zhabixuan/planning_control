@@ -5,6 +5,7 @@
 namespace planning_control::self_h_obca {
 
 enum class SteeringReplay { HeldCommand, HeldCommandPreviousStep, IntegratedSteeringRate };
+enum class ReplayValidation { Complete, StopAtFirstFailure };
 enum class SweepStatus { Clear, Collision, Uncertified, NotChecked };
 
 struct SweepWitness {
@@ -37,6 +38,7 @@ ReplayReport VerifyReplay(const Scene& scene, const Trajectory& trajectory,
                           const TrajectoryPoint& start, const TrajectoryPoint& goal,
                           const VehicleParameters& vehicle, double reverse_speed_limit,
                           SteeringReplay steering, double clearance = 0.0,
-                          PlanningClock::time_point deadline = PlanningClock::time_point::max());
+                          PlanningClock::time_point deadline = PlanningClock::time_point::max(),
+                          ReplayValidation validation = ReplayValidation::Complete);
 
 }  // namespace planning_control::self_h_obca

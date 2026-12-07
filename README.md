@@ -84,15 +84,10 @@ planning_control/build/parking_benchmark \
   planning_control/output/parking_benchmark_hybrid_a_star \
   improvement3
 
+# Closed-loop tracking uses self_h_obca directly. With no case arguments it
+# runs built-in forward and reverse scenarios.
 planning_control/build/artificial_reference_nmpc_benchmark \
-  planning_control/ParkingBenchmarkCases \
-  planning_control/output/parking_benchmark_hybrid_a_star \
-  planning_control/output/artificial_reference_nmpc \
-  1 20 50
-
-MPLCONFIGDIR=/tmp/matplotlib-control \
-python3 planning_control/control/visualization/plot_artificial_reference_nmpc.py \
-  --results planning_control/output/artificial_reference_nmpc --cases 1 20 50
+  planning_control/output/artificial_reference_nmpc --mode=both
 
 ```
 
@@ -143,9 +138,10 @@ output, or another application before calling `plan()`.
 The benchmark visualization contains the Hybrid A* initial path, the trajectory
 optimization corridors, and the optimized trajectory.
 
-The control visualization contains the planned trajectory, online artificial
-reference, closed-loop trajectory, vehicle footprints, tracking errors,
-controls, explicit clearance, and IPOPT solve time.
+The [tracking controller](control/README.md) consumes the certified
+`self_h_obca` trajectory and its explicit gear switches. The closed-loop
+benchmark exports the original plan, tracking and artificial references,
+executed states, clearance and solve times.
 
 `OptimizationResult::success` means IPOPT produced a usable intermediate
 solution. With improvement 3 enabled, `OptimizationResult::converged` requires

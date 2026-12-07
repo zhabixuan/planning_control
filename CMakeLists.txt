@@ -32,7 +32,7 @@ add_library(planning_control
   planning/tdr_obca/trajectory_smooth/src/warm_start.cpp
   planning/tdr_obca/trajectory_smooth/src/obca_problem.cpp
   planning/tdr_obca/trajectory_smooth/src/trajectory_optimizer.cpp
-  control/src/artificial_reference_nmpc.cpp)
+  control/src/paper_nmpc.cpp)
 target_include_directories(planning_control PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/planning/self/hybrid_a_star/include>
@@ -74,6 +74,17 @@ target_include_directories(planning_self_h_obca PUBLIC
 target_link_libraries(planning_self_h_obca PUBLIC Eigen3::Eigen PkgConfig::IPOPT)
 target_compile_options(planning_self_h_obca PRIVATE -Wall -Wextra -Wpedantic)
 
+find_package(Threads REQUIRED)
+add_library(planning_control_tracking
+  control/src/artificial_reference_nmpc.cpp
+  control/src/parking_tracking_controller.cpp
+  control/src/reference_manager.cpp
+  control/src/safety_supervisor.cpp
+  control/src/vehicle_model.cpp)
+target_include_directories(planning_control_tracking PUBLIC control/include)
+target_link_libraries(planning_control_tracking PUBLIC planning_self_h_obca PRIVATE Threads::Threads)
+target_compile_options(planning_control_tracking PRIVATE -Wall -Wextra -Wpedantic)
+
 add_library(planning_liom
   planning/liom/hybrid_a_star/src/hybrid_a_star.cpp
   planning/liom/trajectory_smooth/src/trajectory_optimizer.cpp)
@@ -96,10 +107,14 @@ target_link_libraries(self_h_obca_benchmark PRIVATE planning_self_h_obca plannin
 
 add_executable(artificial_reference_nmpc_benchmark
   control/benchmark/artificial_reference_nmpc_benchmark.cpp)
-target_link_libraries(artificial_reference_nmpc_benchmark PRIVATE planning_control)
+target_link_libraries(artificial_reference_nmpc_benchmark PRIVATE
+  planning_control_tracking planning_control)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(parking_tracking_tests control/tests/parking_tracking_tests.cpp)
+  target_link_libraries(parking_tracking_tests PRIVATE planning_control_tracking)
+  add_test(NAME parking_tracking_tests COMMAND parking_tracking_tests)
   add_executable(planning_control_tests tests/planning_control_tests.cpp)
   target_link_libraries(planning_control_tests PRIVATE planning_control)
   add_test(NAME planning_control_tests COMMAND planning_control_tests)

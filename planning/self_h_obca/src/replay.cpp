@@ -73,7 +73,8 @@ struct Segment {
 // is not the closest-point direction. Accumulate projected coordinates in long
 // double and pad both projections relative to their world-coordinate scale.
 template <class Body>
-double ProjectionLower(const Body& body, const ConvexObstacle& obstacle) {
+double ProjectionLower(const Body& body, const ConvexObstacle& obstacle,
+                       double tighten_below = -1.0) {
   long double lower = 0.0L;
   const auto& polygon = obstacle.polygonBoundary();
   const auto test = [&](const Point& axis, double offset, bool one_sided) {
@@ -113,6 +114,32 @@ double ProjectionLower(const Body& body, const ConvexObstacle& obstacle) {
       const Point edge = body[i + 1] - body[i];
       test(Point(edge.y(), -edge.x()), 0.0, false);
     }
+    if (lower <= tighten_below) {
+      // The best SAT axis can underestimate a diagonal corner-to-corner gap.
+      // Use the nearest feature direction, then certify it with the same
+      // rounded projections over both complete convex sets.
+      double nearest = std::numeric_limits<double>::infinity();
+      Point axis = Point::Zero();
+      const auto find = [&](const auto& points, const auto& edges) {
+        for (const auto& p : points) {
+          for (std::size_t j = 0; j < edges.size(); ++j) {
+            const auto& a = edges[j];
+            const Point d = edges[(j + 1) % edges.size()] - a;
+            const double denominator = d.squaredNorm();
+            if (denominator <= 0.0) continue;
+            const double t = std::clamp((p - a).dot(d) / denominator, 0.0, 1.0);
+            const Point separation = p - a - t * d;
+            if (separation.squaredNorm() < nearest) {
+              nearest = separation.squaredNorm();
+              axis = separation;
+            }
+          }
+        }
+      };
+      find(body, polygon);
+      find(polygon, body);
+      test(axis, 0.0, false);
+    }
   }
   return static_cast<double>(lower);
 }
@@ -120,9 +147,9 @@ double ProjectionLower(const Body& body, const ConvexObstacle& obstacle) {
 class SweepCheck {
  public:
   SweepCheck(const Scene& scene, const VehicleParameters& vehicle, double required,
-             PlanningClock::time_point deadline, ReplayReport& report)
+             PlanningClock::time_point deadline, ReplayReport& report, bool fail_fast)
       : scene_(scene), index_(scene), vehicle_(vehicle), radius_(detail::VehicleRadius(vehicle)),
-        required_(required), deadline_(deadline), report_(report) {}
+        required_(required), deadline_(deadline), report_(report), fail_fast_(fail_fast) {}
 
   void inspect(const Segment& motion, double duration, std::size_t interval, double time) {
     const auto first = sampleAt(motion.origin, 0.0, interval, time);
@@ -167,7 +194,7 @@ class SweepCheck {
     double lower = radius - padding;
     index_.nearby(body, radius, [&](std::size_t j) {
       const auto& obstacle = scene_.obstacles()[j];
-      const double bound = ProjectionLower(body, obstacle);
+      const double bound = ProjectionLower(body, obstacle, fail_fast_ ? threshold : -1.0);
       lower = std::min(lower, bound);
       if (bound > threshold || result.status == SweepStatus::Collision) return;
       const double distance = detail::Clearance(body, obstacle);
@@ -239,7 +266,8 @@ class SweepCheck {
     const double arc = std::max(detail::HeldArcLength(segment.speed, segment.acceleration, a, mid),
                                 detail::HeldArcLength(segment.speed, segment.acceleration, mid, b));
     const double bound = arc * (1.0 + radius_ * curvature);
-    auto result = sampleAt(segment.at(mid), bound, interval, time + mid);
+    const auto middle = segment.at(mid);
+    auto result = sampleAt(middle, bound, interval, time + mid);
     if (result.status != SweepStatus::Uncertified)
       return result;
     if (segment.rate == 0.0) {
@@ -252,10 +280,12 @@ class SweepCheck {
     }
     // Once a pose itself is unresolved, subdivision cannot certify the whole
     // interval. Keep that witness for feedback instead of expanding both trees.
-    if (depth == 16 || result.clearance <= required_ + kContactTolerance) return result;
+    const double midpoint_error = fail_fast_ ? middle.position_error + radius_ * middle.heading_error : 0.0;
+    if (depth == 16 || result.clearance <= required_ + kContactTolerance + midpoint_error) return result;
     ++report_.subdivisions;
     const auto left = check(segment, a, mid, interval, time, depth + 1);
-    if (left.status == SweepStatus::Collision || report_.timed_out) return left;
+    if (left.status == SweepStatus::Collision || report_.timed_out ||
+        (fail_fast_ && left.status == SweepStatus::Uncertified)) return left;
     const auto right = check(segment, mid, b, interval, time, depth + 1);
     if (right.status == SweepStatus::Collision || left.status == SweepStatus::Clear) return right;
     if (right.status == SweepStatus::Clear || left.clearance <= right.clearance) return left;
@@ -268,6 +298,7 @@ class SweepCheck {
   double radius_, required_;
   PlanningClock::time_point deadline_;
   ReplayReport& report_;
+  bool fail_fast_;
 };
 
 }  // namespace
@@ -276,7 +307,7 @@ ReplayReport VerifyReplay(const Scene& scene, const Trajectory& trajectory,
                           const TrajectoryPoint& start, const TrajectoryPoint& goal,
                           const VehicleParameters& vehicle, double reverse_speed_limit,
                           SteeringReplay steering, double clearance,
-                          PlanningClock::time_point deadline) {
+                          PlanningClock::time_point deadline, ReplayValidation validation) {
   ReplayReport report;
   if (trajectory.empty() || !detail::FinitePose(start.pose()) || !detail::FinitePose(goal.pose()) ||
       !detail::Nonnegative(clearance) || !detail::Positive(reverse_speed_limit) ||
@@ -296,7 +327,8 @@ ReplayReport VerifyReplay(const Scene& scene, const Trajectory& trajectory,
   const bool integrated = steering == SteeringReplay::IntegratedSteeringRate;
   if (integrated &&
       (!std::isfinite(first.phi) || std::abs(first.phi - start.phi) > kLimitTolerance)) return report;
-  SweepCheck sweep(scene, vehicle, clearance, deadline, report);
+  const bool fail_fast = validation == ReplayValidation::StopAtFirstFailure;
+  SweepCheck sweep(scene, vehicle, clearance, deadline, report, fail_fast);
   Sample sample{{start.x, start.y, std::remainder(start.theta, 2.0 * kPi)}};
   if (!detail::Positive(vehicle.wheelbase) || !detail::Positive(vehicle.max_steering) ||
       vehicle.max_steering >= kPi / 2.0) return report;
@@ -347,7 +379,7 @@ ReplayReport VerifyReplay(const Scene& scene, const Trajectory& trajectory,
                            command + (integrated ? rate * j * h : 0.0),
                            integrated ? rate : 0.0, vehicle.wheelbase};
       sweep.inspect(motion, h, k, p.t + j * h);
-      if (report.timed_out) return report;
+      if (report.timed_out || (fail_fast && report.sweep != SweepStatus::Clear)) return report;
       sample = motion.at(h);
     }
     speed = next_speed;
