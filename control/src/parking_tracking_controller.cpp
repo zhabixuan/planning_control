@@ -42,10 +42,10 @@ bool GoodReplay(const obca::ReplayReport& report) {
       report.minimum_clearance_lower_bound >= 0.0;
 }
 
-std::vector<Motion> Motions(const Branch& branch, double h) {
+std::vector<Motion> Motions(const Branch& branch, const PredictionGrid& grid) {
   std::vector<Motion> motions;
   motions.reserve(branch.u.size());
-  for (const auto& u : branch.u) motions.push_back({u, h});
+  for (std::size_t j = 0; j < branch.u.size(); ++j) motions.push_back({branch.u[j], grid.step(j)});
   return motions;
 }
 
@@ -59,16 +59,15 @@ std::vector<Motion> WithStop(std::vector<Motion> actions, const BicycleState& z,
 }
 
 bool RegularInput(BicycleState& z, BicycleInput& u, BicycleInput previous, const Limits& limits,
-                  Gear gear, const TrackingConfig& c) {
+                  Gear gear, double h, double jerk_delta) {
   const int g = Sign(gear);
   const double q = g * z.v;
   if (!Finite(z) || !Finite(u) || q < -kPhysicalTolerance ||
       q > limits.speed(gear) + kPhysicalTolerance ||
       std::abs(z.phi) > limits.steering + kPhysicalTolerance) return false;
-  const double h = c.period;
-  const double a_min = std::max({-limits.acceleration, previous.a - c.jerk * h,
+  const double a_min = std::max({-limits.acceleration, previous.a - jerk_delta,
       g > 0 ? -q / h : (q - limits.speed(gear)) / h});
-  const double a_max = std::min({limits.acceleration, previous.a + c.jerk * h,
+  const double a_max = std::min({limits.acceleration, previous.a + jerk_delta,
       g > 0 ? (limits.speed(gear) - q) / h : q / h});
   const double eta_min = std::max(-limits.rate, (-limits.steering - z.phi) / h);
   const double eta_max = std::min(limits.rate, (limits.steering - z.phi) / h);
@@ -81,11 +80,13 @@ bool RegularInput(BicycleState& z, BicycleInput& u, BicycleInput previous, const
 }
 
 bool ReplayBranch(Branch& branch, BicycleState start, BicycleInput previous,
-                  const Limits& limits, Gear gear, const TrackingConfig& config) {
-  if (branch.z.size() != branch.u.size() + 1) return false;
+                  const Limits& limits, Gear gear, const TrackingConfig& config,
+                  const PredictionGrid& grid) {
+  if (branch.z.size() != branch.u.size() + 1 || branch.z.size() != grid.times.size()) return false;
   auto z = start;
   for (std::size_t j = 0; j < branch.u.size(); ++j) {
-    if (!RegularInput(z, branch.u[j], previous, limits, gear, config)) return false;
+    if (!RegularInput(z, branch.u[j], previous, limits, gear, grid.step(j),
+                      config.jerk * grid.jerkInterval(j))) return false;
     const auto& p = branch.z[j + 1];
     if (!Near(z, p, 1e-3, 1e-3) || std::abs(z.v - p.v) > 1e-3 ||
         std::abs(z.phi - p.phi) > 1e-3) return false;
@@ -173,6 +174,9 @@ struct ParkingTrackingController::Impl {
 
   TrackingConfig config;
   SolverWorker solver;
+  const PredictionGrid grid = MakePredictionGrid(config);
+  std::optional<Clock::time_point> reference_clock_start;
+  double reference_start_phase = 0.0;
   std::optional<Plan> plan;
   std::optional<Clock::time_point> last_tick, last_feedback, dwell_start, gear_start, stall_start;
   std::size_t segment = 0;
@@ -198,6 +202,7 @@ struct ParkingTrackingController::Impl {
     brake_frames = stopped_failures = 0;
     captured = terminal_pending = tracking_engaged = reacquire = false;
     dwell_start.reset();
+    reference_clock_start.reset();
     gear_start.reset();
     waiting_gear = false;
     stall_start.reset();
@@ -316,6 +321,11 @@ struct ParkingTrackingController::Impl {
           duration + time_offset <= Seconds(snapshot.coverage_until - feedback.stamp))
         cert = VerifyMotion(env, limits, start, motions, deadline, gate);
       verification += Clock::now() - before;
+      if (config.collect_diagnostics) {
+        report.uncertified_sweeps += cert.status == obca::SweepStatus::Uncertified;
+        report.collision_sweeps += cert.status == obca::SweepStatus::Collision;
+        if (!cert.clear && cert.obstacle) report.sweep_witness = pieceId(snapshot, cert);
+      }
       return cert;
     };
     const auto note = [&](const Certificate& cert) {
@@ -511,6 +521,7 @@ struct ParkingTrackingController::Impl {
       return finish(std::move(report));
     }
 
+    const auto reference_start = Clock::now();
     const bool capture = !captured || reacquire;
     const auto projection = path.project(z, progress, config, capture);
     const auto activation_projection = delay > 0.0 ?
@@ -529,7 +540,7 @@ struct ParkingTrackingController::Impl {
         ControllerState::TrackSegment;
 
     const auto track_gate = remaining <= config.approach_distance + limits.speed(path.gear) *
-        config.period * config.horizon ?
+        grid.times.back() ?
         std::optional<Gate>(Gate{path.end, path.gear, config.approach_distance,
                                 config.terminal_overshoot}) : std::nullopt;
     const auto finish_position = fallback.end;
@@ -550,15 +561,21 @@ struct ParkingTrackingController::Impl {
     }
 
     // Feedback drives the phase. All preview fields use the same retimed clock.
-    const double phase = path.timeAt(std::max(progress, *activation_projection));
+    double phase = path.timeAt(std::max(progress, *activation_projection));
+    if (config.elapsed_reference_for_comparison) {
+      if (!reference_clock_start) {
+        reference_clock_start = activation;
+        reference_start_phase = phase;
+      }
+      phase = reference_start_phase + Seconds(activation - *reference_clock_start);
+    }
     std::vector<ReferenceSample> ref;
     const double plan_speed = std::abs(path.atTime(phase).state.v);
     const double start_scale = plan_speed > 1e-6 ?
         std::min(1.0, (std::abs(estimated.v) + 0.10) / plan_speed) : 1.0;
     const double scale_rate = config.reference_acceleration / std::max(plan_speed, 0.30);
     const double ramp_time = (1.0 - start_scale) / scale_rate;
-    for (int j = 0; j <= config.horizon; ++j) {
-      const double t = j * config.period;
+    for (const double t : grid.times) {
       const double ramp = std::min(t, ramp_time);
       const double scale = start_scale + scale_rate * ramp;
       auto sample = path.atTime(phase + ramp * (start_scale + 0.5 * scale_rate * ramp) +
@@ -572,6 +589,7 @@ struct ParkingTrackingController::Impl {
     const double heading_offset = estimated.theta - ref.front().state.theta;
     estimated.theta = ref.front().state.theta + Wrap(heading_offset);
     report.reference = ref.front().state;
+    report.reference_seconds = Seconds(Clock::now() - reference_start);
     const int g = Sign(path.gear);
     if (Sign(feedback.gear) * estimated.v < -kPhysicalTolerance ||
         g * estimated.v > limits.speed(path.gear) + kPhysicalTolerance ||
@@ -606,7 +624,7 @@ struct ParkingTrackingController::Impl {
         const Eigen::Vector2d lateral{-along.y(), along.x()};
         const Eigen::Vector2d error{s.x - q.x, s.y - q.y};
         const Eigen::Vector2d initial_error{initial.x - anchor.x, initial.y - anchor.y};
-        const double ease = std::max(0.0, 1.0 - j * config.period / 1.5);
+        const double ease = std::max(0.0, 1.0 - grid.times[j] / 1.5);
         if (std::abs(error.dot(along)) > config.longitudinal_corridor +
                 ease * std::abs(initial_error.dot(along)) + 1e-3 ||
             std::abs(error.dot(lateral)) > config.lateral_corridor +
@@ -620,26 +638,34 @@ struct ParkingTrackingController::Impl {
     const auto publish = [&](NmpcResult candidate, CommandSource source) {
       const bool dual = config.mode == NmpcMode::ArtificialReference;
       if (!candidate.feasible || Clock::now() >= deadline ||
-          !ReplayBranch(candidate.actual, estimated, feedback.applied, limits, path.gear, config) ||
+          !ReplayBranch(candidate.actual, estimated, feedback.applied, limits, path.gear, config, grid) ||
           !in_corridor(candidate.actual, estimated) ||
           (dual && (!ReplayBranch(candidate.artificial, artificial, prev_artificial,
-                                  limits, path.gear, config) ||
+                                  limits, path.gear, config, grid) ||
                     !in_corridor(candidate.artificial, artificial)))) {
         if (candidate.feasible) rejection = "prediction failed dynamics, input, or corridor verification";
         return false;
       }
-      auto motions = Motions(candidate.actual, config.period);
+      auto motions = Motions(candidate.actual, grid);
       const auto first = motions.front();
       const auto actual = certify(estimated, motions, track_gate, delay);
       if (!actual.clear) {
         rejection = "actual prediction sweep not certified";
+        if (config.collect_diagnostics) {
+          report.rejected_prediction = std::move(candidate.actual.z);
+          report.rejected_prediction_is_artificial = false;
+        }
         if (actual.obstacle) report.obstacle = pieceId(snapshot, actual);
         return false;
       }
       if (dual) {
-        const auto art = certify(artificial, Motions(candidate.artificial, config.period), track_gate, delay);
+        const auto art = certify(artificial, Motions(candidate.artificial, grid), track_gate, delay);
         if (!art.clear) {
           rejection = "artificial reference sweep not certified";
+          if (config.collect_diagnostics) {
+            report.rejected_prediction = std::move(candidate.artificial.z);
+            report.rejected_prediction_is_artificial = true;
+          }
           if (art.obstacle) report.obstacle = pieceId(snapshot, art);
           return false;
         }
@@ -677,7 +703,7 @@ struct ParkingTrackingController::Impl {
     NmpcResult candidate;
     if (Clock::now() < solve_deadline) {
       const auto begin_solve = Clock::now();
-      auto future = solver.submit({config, limits, env, path.gear, estimated, artificial,
+      auto future = solver.submit({config, grid, limits, env, path.gear, estimated, artificial,
           feedback.applied, prev_artificial, ref, track_gate, remaining,
           warm_actual, warm_artificial, solve_deadline});
       report.solver_attempted = future.valid();
@@ -696,6 +722,7 @@ struct ParkingTrackingController::Impl {
     report.solver_iterations = candidate.iterations;
     report.solver_timed_out = candidate.timed_out;
     report.warm_started = candidate.warm_started;
+    report.solver_diagnostics = candidate.diagnostics;
     if (!candidate.timed_out && publish(std::move(candidate), CommandSource::Nmpc)) {
       stopped_failures = 0;
       used_shift = false;
@@ -706,9 +733,9 @@ struct ParkingTrackingController::Impl {
         Branch shifted;
         shifted.z.push_back(start);
         for (std::size_t j = 0; j < warm.u.size(); ++j) {
-          const auto u = warm.u[std::min(j + 1, warm.u.size() - 1)];
+          const auto u = warm.u[grid.shift(j)];
           shifted.u.push_back(u);
-          shifted.z.push_back(AdvanceBicycle(shifted.z.back(), u, config.period, limits.vehicle.wheelbase));
+          shifted.z.push_back(AdvanceBicycle(shifted.z.back(), u, grid.step(j), limits.vehicle.wheelbase));
         }
         return shifted;
       };

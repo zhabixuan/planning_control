@@ -267,6 +267,44 @@ void BrakeTailBeyondPrediction() {
   Require(!with_stop.clear, "safe first step was confused with a safe first step and complete stop");
 }
 
+void PredictionGridKeepsDispatchPeriodAndHorizon() {
+  TrackingConfig config;
+  const auto uniform = MakePredictionGrid(config);
+  Require(uniform.steps.size() == 20 && std::abs(uniform.times.back() - 2.0) < 1e-12,
+          "uniform grid changed its prediction duration");
+  config.coarse_far_preview = true;
+  const auto nonuniform = MakePredictionGrid(config);
+  Require(nonuniform.steps.size() == 15 && std::abs(nonuniform.times.back() - 2.0) < 1e-12,
+          "near/far grid must keep the same 2 s horizon");
+  Require(nonuniform.step(0) == config.period && nonuniform.step(10) == 2 * config.period &&
+          nonuniform.jerkInterval(10) == config.period && nonuniform.jerkInterval(11) == 2 * config.period,
+          "dispatch period or rate limits use the wrong interval");
+  Require(nonuniform.shift(9) == 10 && nonuniform.shift(10) == 10 && nonuniform.shift(14) == 14,
+          "warm shift must follow elapsed time across the near/far boundary");
+}
+
+void ResetInvalidatesInstalledPlan() {
+  const obca::Scene scene({-20, 20, -20, 20}, {});
+  PlanContext context{1, "map", 1, scene, {}, {}, WithTpcapCompetitionLimits(), {},
+                      obca::GuideStrategy::BackendFeedback, "test", {}};
+  const auto plan = PlanFrom(context, Trajectory(1), {});
+  ParkingTrackingController controller;
+  Require(controller.setPlan(plan, context).accepted, "reset fixture requires an installed plan");
+  controller.reset();
+  const auto t = Clock::now();
+  VehicleState feedback{{}, t, "map", Gear::Neutral, true, true, true, {}};
+  ObstacleSnapshot obstacles;
+  obstacles.scene = std::make_shared<const obca::Scene>(scene);
+  obstacles.stamp = t;
+  obstacles.frame = "map";
+  obstacles.map_version = 1;
+  obstacles.valid = true;
+  const auto result = controller.step(feedback, obstacles, t);
+  Require(result.plan_id == 0 && result.state == ControllerState::AwaitPlan &&
+          result.command.mode == CommandMode::Hold,
+          "reset retained a plan or released the brake");
+}
+
 }  // namespace
 
 int main() try {
@@ -275,6 +313,8 @@ int main() try {
   StationaryGoalDwell();
   SweptGeometryAndDispatch();
   BrakeTailBeyondPrediction();
+  PredictionGridKeepsDispatchPeriodAndHorizon();
+  ResetInvalidatesInstalledPlan();
   SteeringRampCanInvalidateHeldSteeringCertificate();
   std::cout << "parking tracking tests passed\n";
   return 0;

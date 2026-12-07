@@ -70,10 +70,17 @@ inline double Gap(const Rectangle& body, const pc::self_h_obca::ConvexObstacle& 
 }
 
 inline double Clearance(const pc::Pose2d& z, const pc::VehicleParameters& v,
-                        const pc::self_h_obca::Scene& scene) {
+                        const pc::self_h_obca::Scene& scene, std::size_t* nearest = nullptr) {
   const auto body = Body(z, v);
   double distance = std::numeric_limits<double>::infinity();
-  for (const auto& piece : scene.obstacles()) distance = std::min(distance, Gap(body, piece));
+  const auto& pieces = scene.obstacles();
+  for (std::size_t i = 0; i < pieces.size(); ++i) {
+    const double gap = Gap(body, pieces[i]);
+    if (gap < distance) {
+      distance = gap;
+      if (nearest) *nearest = i;
+    }
+  }
   return distance - 1e-9;
 }
 

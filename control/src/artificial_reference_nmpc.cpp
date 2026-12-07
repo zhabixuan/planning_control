@@ -14,9 +14,12 @@ using Ipopt::Number;
 constexpr double kBound = 1e19;
 constexpr double kResidual = 2e-5;
 
+enum class RowKind { Other, Actual, Artificial, Collision, Jerk };
+
 struct Row {
   double lower, upper;
   std::vector<Index> columns;
+  RowKind kind;
 };
 
 struct Pair {
@@ -28,6 +31,17 @@ struct Checkpoint {
   Index origin, state;
 };
 
+struct Plane {
+  Index state;
+  Eigen::Vector3d normal;
+  double lower;
+};
+
+struct AffineDynamics {
+  DynamicsJacobian jacobian;
+  StateVector offset;
+};
+
 struct Corridor {
   Eigen::Vector2d along, lateral;
   double x, y, heading;
@@ -36,13 +50,14 @@ struct Corridor {
 
 class Problem final : public Ipopt::TNLP {
  public:
-  explicit Problem(NmpcRequest request) : r_(std::move(request)), n_(r_.config.horizon),
+  explicit Problem(NmpcRequest request) : r_(std::move(request)), n_(static_cast<int>(r_.grid.times.size()) - 1),
       stride_(7 * n_ + 5), branches_(r_.config.mode == NmpcMode::ArtificialReference ? 2 : 1),
-      h_(r_.config.period), half_(r_.limits.vehicle.width / 2.0),
+      linear_(r_.config.mode == NmpcMode::LtvQp), half_(r_.limits.vehicle.width / 2.0),
       front_(r_.limits.vehicle.wheelbase + r_.limits.vehicle.front_overhang),
       rear_(r_.limits.vehicle.rear_overhang) {}
 
   bool setup() {
+    if (r_.config.collect_diagnostics) result.diagnostics.emplace();
     const auto& bounds = r_.env.scene->bounds();
     for (int b = 0; b < branches_; ++b) {
       const BicycleState initial = b == 0 ? r_.actual : r_.artificial;
@@ -57,7 +72,7 @@ class Problem final : public Ipopt::TNLP {
         const Eigen::Vector2d lateral{-along.y(), along.x()};
         const auto& start_ref = r_.reference.front().state;
         const Eigen::Vector2d error{initial.x - start_ref.x, initial.y - start_ref.y};
-        const double ease = std::max(0.0, 1.0 - j * h_ / 1.5);
+        const double ease = std::max(0.0, 1.0 - r_.grid.times[j] / 1.5);
         const double cx = r_.config.longitudinal_corridor + ease * std::abs(error.dot(along));
         const double cy = r_.config.lateral_corridor + ease * std::abs(error.dot(lateral));
         const double ct = r_.config.heading_corridor +
@@ -75,31 +90,39 @@ class Problem final : public Ipopt::TNLP {
           for (int i = 0; i < 5; ++i) fixVariable(state(b, j) + i, initial_values[i]);
         }
         if (j == n_) continue;
-        const int shifted = std::min(j + 1, n_ - 1);
+        const auto shifted = r_.grid.shift(j);
+        const double h = r_.grid.step(j);
+        const double delta = r_.config.jerk * r_.grid.jerkInterval(j);
         BicycleInput input = warm.u.size() == static_cast<std::size_t>(n_) ?
             warm.u[shifted] : r_.reference[j].input;
         if (warm.u.empty()) {
           const auto& next = r_.reference[j + 1].state;
-          input.a = (next.v - z.v) / h_;
-          input.eta = (next.phi - z.phi) / h_;
+          input.a = (next.v - z.v) / h;
+          input.eta = (next.phi - z.phi) / h;
         }
         const double speed = g * z.v, cap = r_.limits.speed(r_.gear);
-        input.a = g * std::clamp(g * input.a, -speed / h_, (cap - speed) / h_);
-        input.a = std::clamp(input.a, previous.a - r_.config.jerk * h_,
-                            previous.a + r_.config.jerk * h_);
+        input.a = g * std::clamp(g * input.a, -speed / h, (cap - speed) / h);
+        input.a = std::clamp(input.a, previous.a - delta,
+                            previous.a + delta);
         input.a = std::clamp(input.a, -r_.limits.acceleration, r_.limits.acceleration);
-        input.eta = std::clamp(input.eta, (-r_.limits.steering - z.phi) / h_,
-                               (r_.limits.steering - z.phi) / h_);
+        input.eta = std::clamp(input.eta, (-r_.limits.steering - z.phi) / h,
+                               (r_.limits.steering - z.phi) / h);
         input.eta = std::clamp(input.eta, -r_.limits.rate, r_.limits.rate);
         addVariable(-r_.limits.acceleration, r_.limits.acceleration, input.a);
         addVariable(-r_.limits.rate, r_.limits.rate, input.eta);
-        z = AdvanceBicycle(z, input, h_, r_.limits.vehicle.wheelbase);
+        z = AdvanceBicycle(z, input, h, r_.limits.vehicle.wheelbase);
         // Bounding only the seed leaves the NLP to enforce its dynamics.
         z.v = g * std::clamp(g * z.v, 0.0, cap);
         previous = input;
       }
     }
     if (!addPairs() || !addCheckpoints()) return false;
+    if (linear_) {
+      for (int j = 0; j < n_; ++j) {
+        affine_.push_back(linearize(r_.reference[j], r_.grid.step(j)));
+        affine_half_.push_back(linearize(r_.reference[j], 0.5 * r_.grid.step(j)));
+      }
+    }
     describeRows();
     describeHessian();
     return Clock::now() < r_.deadline;
@@ -109,6 +132,26 @@ class Problem final : public Ipopt::TNLP {
   std::vector<double> solution;
 
  private:
+  AffineDynamics linearize(const ReferenceSample& ref, double step) const {
+    AffineDynamics model;
+    Eigen::Matrix<double, 7, 1> center;
+    center << Vector(ref.state), Vector(ref.input);
+    const auto estimate = Rk4(Vector(ref.state), Vector(ref.input), step,
+                              r_.limits.vehicle.wheelbase, &model.jacobian);
+    model.offset = estimate - model.jacobian * center;
+    return model;
+  }
+
+  StateVector dynamics(const Number* values, double step, const AffineDynamics* affine,
+                       DynamicsJacobian* derivative) const {
+    if (affine) {
+      if (derivative) *derivative = affine->jacobian;
+      return affine->jacobian * Eigen::Map<const Eigen::Matrix<double, 7, 1>>(values) + affine->offset;
+    }
+    return Rk4(Eigen::Map<const StateVector>(values), Eigen::Map<const InputVector>(values + 5),
+               step, r_.limits.vehicle.wheelbase, derivative);
+  }
+
   Index state(int branch, int j) const { return branch * stride_ + 7 * j; }
   Index input(int branch, int j) const { return state(branch, j) + 5; }
   const Corridor& corridor(int b, int j) const { return corridors_[b * (n_ + 1) + j]; }
@@ -130,8 +173,8 @@ class Problem final : public Ipopt::TNLP {
         const auto& ref = r_.reference[j].state;
         const auto& c = corridor(b, j);
         const double trust = std::hypot(c.x, c.y) + 2.0 * radius * std::sin(std::min(kPi, c.heading) / 2.0);
-        const double travel = std::min(r_.limits.speed(r_.gear) * j * h_,
-            std::abs(initial.v) * j * h_ + 0.5 * r_.limits.acceleration * std::pow(j * h_, 2));
+        const double travel = std::min(r_.limits.speed(r_.gear) * r_.grid.times[j],
+            std::abs(initial.v) * r_.grid.times[j] + 0.5 * r_.limits.acceleration * std::pow(r_.grid.times[j], 2));
         for (const auto& piece : obstacles) {
           if (Clock::now() >= r_.deadline) return false;
           if (piece.distanceTo({initial.x, initial.y}) > travel + radius + r_.env.required + 1e-5 ||
@@ -139,14 +182,18 @@ class Problem final : public Ipopt::TNLP {
             continue;
           const auto anchor = obca::SignedDistance(ref.pose(), r_.limits.vehicle, piece);
           if (anchor.signed_distance > trust + r_.env.required + 1e-5) continue;
-          addPair(state(b, j), piece);
+          addPair(state(b, j), piece, ref.pose());
         }
       }
     }
     return true;
   }
 
-  void addPair(Index at, const obca::ConvexObstacle& piece) {
+  void addPair(Index at, const obca::ConvexObstacle& piece, const Pose2d& anchor) {
+    if (linear_) {
+      addFixedPlanes(at, piece, anchor);
+      return;
+    }
     const Pose2d pose{seed_[at], seed_[at + 1], seed_[at + 2]};
     const auto cert = obca::SignedDistance(pose, r_.limits.vehicle, piece);
     const auto lambda = static_cast<Index>(seed_.size());
@@ -154,6 +201,39 @@ class Problem final : public Ipopt::TNLP {
     const auto mu = static_cast<Index>(seed_.size());
     for (double value : cert.mu) addVariable(0.0, kBound, value);
     pairs_.push_back({at, lambda, mu, &piece});
+  }
+
+  void addFixedPlanes(Index at, const obca::ConvexObstacle& piece, const Pose2d& anchor) {
+    const auto cert = obca::SignedDistance(anchor, r_.limits.vehicle, piece);
+    Eigen::Vector2d normal = Eigen::Vector2d::Zero();
+    double support = 0.0;
+    for (std::size_t i = 0; i < cert.lambda.size(); ++i) {
+      normal += cert.lambda[i] * piece.faces()[i].normal;
+      support += cert.lambda[i] * piece.faces()[i].offset;
+    }
+    const double norm = normal.norm();
+    if (!std::isfinite(norm) || norm <= 1e-10) return;
+    normal /= norm;
+    support /= norm;
+    // Use the same separating direction across the QP tick. Bound the
+    // heading Taylor remainder for each corner over the constrained interval.
+    const double window = 0.09;
+    lower_[at + 2] = std::max(lower_[at + 2], anchor.theta - window);
+    upper_[at + 2] = std::min(upper_[at + 2], anchor.theta + window);
+    seed_[at + 2] = std::clamp(seed_[at + 2], lower_[at + 2], upper_[at + 2]);
+    const double angle_range = std::max(std::abs(lower_[at + 2] - anchor.theta),
+                                        std::abs(upper_[at + 2] - anchor.theta));
+    const Eigen::Vector2d ex{std::cos(anchor.theta), std::sin(anchor.theta)}, ey{-ex.y(), ex.x()};
+    for (double x : {-rear_, front_}) {
+      for (double y : {-half_, half_}) {
+        const Eigen::Vector2d corner = x * ex + y * ey;
+        const double slope = normal.dot(Eigen::Vector2d{-corner.y(), corner.x()});
+        const double error = 0.5 * corner.norm() * angle_range * angle_range;
+        const double bound = support + r_.env.required + 3e-4 - normal.dot(corner) +
+            slope * anchor.theta + error;
+        planes_.push_back({at, {normal.x(), normal.y(), slope}, bound});
+      }
+    }
   }
 
   bool addCheckpoints() {
@@ -179,33 +259,34 @@ class Problem final : public Ipopt::TNLP {
         const Index origin = state(branch, j);
         const Index at = static_cast<Index>(seed_.size());
         const auto pose = Rk4(Eigen::Map<const StateVector>(seed_.data() + origin),
-            Eigen::Map<const InputVector>(seed_.data() + origin + 5), 0.5 * h_,
+            Eigen::Map<const InputVector>(seed_.data() + origin + 5), 0.5 * r_.grid.step(j),
             r_.limits.vehicle.wheelbase);
         addVariable(bounds.xmin, bounds.xmax, pose[0]);
         addVariable(bounds.ymin, bounds.ymax, pose[1]);
         addVariable(-kBound, kBound, pose[2]);
         checkpoints_.push_back({origin, at});
-        for (const auto* piece : near) addPair(at, *piece);
+        for (const auto* piece : near) addPair(at, *piece, middle);
       }
     }
     return true;
   }
 
   void describeRows() {
-    const auto add = [&](double lo, double hi, std::vector<Index> columns) {
+    const auto add = [&](double lo, double hi, std::vector<Index> columns, RowKind kind = RowKind::Other) {
       nnz_ += columns.size();
-      rows_.push_back({lo, hi, std::move(columns)});
+      rows_.push_back({lo, hi, std::move(columns), kind});
     };
     for (int b = 0; b < branches_; ++b) {
       for (int j = 0; j < n_; ++j) {
         const auto at = state(b, j);
+        const auto dynamic = b == 0 ? RowKind::Actual : RowKind::Artificial;
         for (int k = 0; k < 5; ++k) {
-          if (k < 2) add(0, 0, {at + k, at + 2, at + 3, at + 4, at + 5, at + 6, at + 7 + k});
-          else if (k == 2) add(0, 0, {at + 2, at + 3, at + 4, at + 5, at + 6, at + 9});
-          else add(0, 0, {at + k, at + k + 2, at + k + 7});
+          if (k < 2) add(0, 0, {at + k, at + 2, at + 3, at + 4, at + 5, at + 6, at + 7 + k}, dynamic);
+          else if (k == 2) add(0, 0, {at + 2, at + 3, at + 4, at + 5, at + 6, at + 9}, dynamic);
+          else add(0, 0, {at + k, at + k + 2, at + k + 7}, dynamic);
         }
-        const double delta = r_.config.jerk * h_;
-        add(-delta, delta, j == 0 ? std::vector<Index>{at + 5} : std::vector<Index>{at + 5, at - 2});
+        const double delta = r_.config.jerk * r_.grid.jerkInterval(j);
+        add(-delta, delta, j == 0 ? std::vector<Index>{at + 5} : std::vector<Index>{at + 5, at - 2}, RowKind::Jerk);
         const auto& c = corridor(b, j + 1);
         add(-c.x, c.x, {at + 7, at + 8});
         add(-c.y, c.y, {at + 7, at + 8});
@@ -214,10 +295,12 @@ class Problem final : public Ipopt::TNLP {
     }
     for (const auto& point : checkpoints_) {
       const auto at = point.origin;
+      const auto dynamic = at < stride_ ? RowKind::Actual : RowKind::Artificial;
       for (Index k = 0; k < 2; ++k)
-        add(0, 0, {at + k, at + 2, at + 3, at + 4, at + 5, at + 6, point.state + k});
-      add(0, 0, {at + 2, at + 3, at + 4, at + 5, at + 6, point.state + 2});
+        add(0, 0, {at + k, at + 2, at + 3, at + 4, at + 5, at + 6, point.state + k}, dynamic);
+      add(0, 0, {at + 2, at + 3, at + 4, at + 5, at + 6, point.state + 2}, dynamic);
     }
+    for (const auto& p : planes_) add(p.lower, kBound, {p.state, p.state + 1, p.state + 2}, RowKind::Collision);
     for (const auto& pair : pairs_) {
       std::vector<Index> gap{pair.state, pair.state + 1}, x{pair.state + 2, pair.mu, pair.mu + 2};
       std::vector<Index> y{pair.state + 2, pair.mu + 1, pair.mu + 3}, norm;
@@ -229,10 +312,10 @@ class Problem final : public Ipopt::TNLP {
         norm.push_back(col);
       }
       for (Index i = 0; i < 4; ++i) gap.push_back(pair.mu + i);
-      add(r_.env.required + 3e-4, kBound, std::move(gap));
-      add(0, 0, std::move(x));
-      add(0, 0, std::move(y));
-      add(-kBound, 1.0, std::move(norm));
+      add(r_.env.required + 3e-4, kBound, std::move(gap), RowKind::Collision);
+      add(0, 0, std::move(x), RowKind::Collision);
+      add(0, 0, std::move(y), RowKind::Collision);
+      add(-kBound, 1.0, std::move(norm), RowKind::Collision);
     }
   }
 
@@ -243,14 +326,15 @@ class Problem final : public Ipopt::TNLP {
 
   void describeObjective() {
     const double near = std::clamp(1.0 - r_.remaining / r_.config.approach_distance, 0.0, 1.0);
+    double stage_weight = 1.0;
     const auto term = [&](Index a, Index b, double target, double weight) {
-      QuadraticTerm t{{{a, 1.0}}, target, weight};
+      QuadraticTerm t{{{a, 1.0}}, target, weight * stage_weight};
       if (b >= 0) t.factors.emplace_back(b, -1.0);
       terms_.push_back(std::move(t));
     };
     const auto position = [&](Index a, Index b, const BicycleState& ref,
                               const Eigen::Vector2d& axis, double weight) {
-      QuadraticTerm t{{{a, axis.x()}, {a + 1, axis.y()}}, 0.0, weight};
+      QuadraticTerm t{{{a, axis.x()}, {a + 1, axis.y()}}, 0.0, weight * stage_weight};
       if (b >= 0) {
         t.factors.emplace_back(b, -axis.x());
         t.factors.emplace_back(b + 1, -axis.y());
@@ -270,6 +354,7 @@ class Problem final : public Ipopt::TNLP {
         term(a + k, b < 0 ? -1 : b + k, b < 0 ? ref_vec[k] : 0.0, weights[k - 2]);
     };
     for (int j = 0; j < n_; ++j) {
+      stage_weight = r_.grid.step(j) / r_.config.period;
       const auto& ref = r_.reference[j];
       const auto actual = state(0, j);
       const auto artificial = branches_ == 2 ? state(1, j) : actual;
@@ -306,6 +391,7 @@ class Problem final : public Ipopt::TNLP {
 
   template <class Add>
   void constraintHessian(const Number* x, const Number* lambda, Add add) const {
+    if (linear_) return;
     Index row = 0;
     const auto dynamics = [&](Index at, double step) {
       Eigen::Matrix<double, 5, 5> hess = Eigen::Matrix<double, 5, 5>::Zero();
@@ -320,12 +406,12 @@ class Problem final : public Ipopt::TNLP {
     };
     for (int b = 0; b < branches_; ++b) {
       for (int j = 0; j < n_; ++j) {
-        dynamics(state(b, j), h_);
+        dynamics(state(b, j), r_.grid.step(j));
         row += corridor(b, j + 1).gate ? 9 : 8;
       }
     }
     for (const auto& point : checkpoints_) {
-      dynamics(point.origin, 0.5 * h_);
+      dynamics(point.origin, 0.5 * r_.grid.step((point.origin % stride_) / 7));
       row += 3;
     }
     for (const auto& pair : pairs_) {
@@ -411,13 +497,13 @@ class Problem final : public Ipopt::TNLP {
       for (int j = 0; j < n_; ++j) {
         const auto at = state(b, j);
         DynamicsJacobian d = DynamicsJacobian::Zero();
-        const auto z = Rk4(Eigen::Map<const StateVector>(x + at),
-            Eigen::Map<const InputVector>(x + at + 5), h_, r_.limits.vehicle.wheelbase, jac ? &d : nullptr);
+        const double h = r_.grid.step(j);
+        const auto z = dynamics(x + at, h, linear_ ? &affine_[j] : nullptr, jac ? &d : nullptr);
         for (int k = 0; k < 2; ++k)
           emit(z[k] - x[at + 7 + k], {1, d(k, 2), d(k, 3), d(k, 4), d(k, 5), d(k, 6), -1});
         emit(z[2] - x[at + 9], {1, d(2, 3), d(2, 4), d(2, 5), d(2, 6), -1});
-        emit(z[3] - x[at + 10], {1, h_, -1});
-        emit(z[4] - x[at + 11], {1, h_, -1});
+        emit(z[3] - x[at + 10], {1, h, -1});
+        emit(z[4] - x[at + 11], {1, h, -1});
         if (j == 0) emit(x[at + 5] - prev.a, {1});
         else emit(x[at + 5] - x[at - 2], {1, -1});
         const auto& c = corridor(b, j + 1);
@@ -436,11 +522,16 @@ class Problem final : public Ipopt::TNLP {
     for (const auto& point : checkpoints_) {
       const auto at = point.origin;
       DynamicsJacobian d = DynamicsJacobian::Zero();
-      const auto z = Rk4(Eigen::Map<const StateVector>(x + at),
-          Eigen::Map<const InputVector>(x + at + 5), 0.5 * h_, r_.limits.vehicle.wheelbase, jac ? &d : nullptr);
+      const auto j = (at % stride_) / 7;
+      const auto z = dynamics(x + at, 0.5 * r_.grid.step(j), linear_ ? &affine_half_[j] : nullptr,
+                              jac ? &d : nullptr);
       for (int k = 0; k < 2; ++k)
         emit(z[k] - x[point.state + k], {1, d(k, 2), d(k, 3), d(k, 4), d(k, 5), d(k, 6), -1});
       emit(z[2] - x[point.state + 2], {1, d(2, 3), d(2, 4), d(2, 5), d(2, 6), -1});
+    }
+    for (const auto& p : planes_) {
+      emit(p.normal.dot(Eigen::Map<const Eigen::Vector3d>(x + p.state)),
+           {p.normal.x(), p.normal.y(), p.normal.z()});
     }
     const Eigen::Vector4d body{front_, half_, rear_, half_};
     for (const auto& pair : pairs_) {
@@ -561,8 +652,26 @@ class Problem final : public Ipopt::TNLP {
       if (!check(solution[i], lower_[i], upper_[i])) return;
     std::vector<double> g(rows_.size());
     constraints(solution.data(), g.data(), nullptr);
-    for (std::size_t i = 0; i < g.size(); ++i)
-      if (!check(g[i], rows_[i].lower, rows_[i].upper)) return;
+    bool valid = true;
+    for (std::size_t i = 0; i < g.size(); ++i) {
+      const auto& row = rows_[i];
+      valid = check(g[i], row.lower, row.upper) && valid;
+      if (!result.diagnostics) continue;
+      auto& d = *result.diagnostics;
+      const double violation = std::isfinite(g[i]) ? std::max({0.0, row.lower - g[i], g[i] - row.upper}) :
+          std::numeric_limits<double>::infinity();
+      switch (row.kind) {
+        case RowKind::Actual: d.actual_dynamics_residual = std::max(d.actual_dynamics_residual, violation); break;
+        case RowKind::Artificial: d.artificial_dynamics_residual = std::max(d.artificial_dynamics_residual, violation); break;
+        case RowKind::Collision:
+          d.collision_constraint_violation = std::max(d.collision_constraint_violation, violation);
+          ++d.collision_constraints;
+          break;
+        case RowKind::Jerk: d.jerk_violation = std::max(d.jerk_violation, violation); break;
+        case RowKind::Other: break;
+      }
+    }
+    if (!valid) return;
     for (int b = 0; b < branches_; ++b) {
       auto& branch = b == 0 ? result.actual : result.artificial;
       for (int j = 0; j <= n_; ++j) {
@@ -571,17 +680,27 @@ class Problem final : public Ipopt::TNLP {
         if (j < n_) branch.u.push_back({solution[input(b, j)], solution[input(b, j) + 1]});
       }
     }
+    if (linear_) {
+      // The release gate always verifies the actual nonlinear plant rollout.
+      auto& branch = result.actual;
+      branch.z.front() = r_.actual;
+      for (std::size_t j = 0; j < branch.u.size(); ++j)
+        branch.z[j + 1] = AdvanceBicycle(branch.z[j], branch.u[j], r_.grid.step(j), r_.limits.vehicle.wheelbase);
+    }
     result.feasible = true;
   }
 
  private:
   NmpcRequest r_;
   int n_, stride_, branches_;
-  double h_, half_, front_, rear_;
+  bool linear_;
+  double half_, front_, rear_;
   std::vector<double> lower_, upper_, seed_;
   std::vector<Corridor> corridors_;
   std::vector<Row> rows_;
   std::vector<Pair> pairs_;
+  std::vector<Plane> planes_;
+  std::vector<AffineDynamics> affine_, affine_half_;
   std::vector<Checkpoint> checkpoints_;
   std::vector<QuadraticTerm> terms_;
   std::vector<std::pair<Index, Index>> hess_pattern_;
@@ -595,17 +714,25 @@ class Problem final : public Ipopt::TNLP {
 NmpcResult SolveNmpc(NmpcRequest request) {
   const auto deadline = request.deadline;
   const int iterations = request.config.max_iterations;
+  const bool qp = request.config.mode == NmpcMode::LtvQp;
   Ipopt::SmartPtr<Problem> problem = new Problem(std::move(request));
+  const auto start = Clock::now();
   if (!problem->setup()) {
     problem->result.timed_out = Clock::now() >= deadline;
     return problem->result;
   }
+  if (problem->result.diagnostics) problem->result.diagnostics->assembly_seconds = Seconds(Clock::now() - start);
   Ipopt::SmartPtr<Ipopt::IpoptApplication> app = IpoptApplicationFactory();
   auto& opts = *app->Options();
   opts.SetIntegerValue("print_level", 0);
   opts.SetStringValue("sb", "yes");
   opts.SetStringValue("option_file_name", "");
   opts.SetStringValue("mu_strategy", "adaptive");
+  if (qp) {
+    opts.SetStringValue("jac_c_constant", "yes");
+    opts.SetStringValue("jac_d_constant", "yes");
+    opts.SetStringValue("hessian_constant", "yes");
+  }
   opts.SetNumericValue("bound_relax_factor", 0.0);
   opts.SetNumericValue("tol", 5e-5);
   opts.SetNumericValue("acceptable_tol", 5e-3);

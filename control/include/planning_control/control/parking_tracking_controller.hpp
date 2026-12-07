@@ -17,7 +17,7 @@ enum class ControllerState {
 enum class ControlStatus { Tracking, StoppedHolding, GoalReached, ReplanRequested, Emergency };
 enum class CommandMode { Drive, Brake, Hold, EmergencyBrake };
 enum class CommandSource { None, Nmpc, Shifted, Supervisor };
-enum class NmpcMode { SingleTrajectory, ArtificialReference };
+enum class NmpcMode { SingleTrajectory, ArtificialReference, LtvQp };
 
 struct BicycleState {
   double x = 0.0, y = 0.0, theta = 0.0, v = 0.0, phi = 0.0;
@@ -51,6 +51,9 @@ struct TrackingConfig {
   double terminal_overshoot = 0.05, gear_timeout = 2.0, stall_timeout = 2.0;
   double lateral_corridor = 0.40, longitudinal_corridor = 0.60, heading_corridor = 0.35;
   bool steer_at_rest = true;
+  bool collect_diagnostics = false;
+  bool coarse_far_preview = false;
+  bool elapsed_reference_for_comparison = false;
 };
 
 struct PlanContext {
@@ -128,6 +131,13 @@ struct ReplanRequest {
   std::optional<ObstaclePieceId> obstacle;
 };
 
+struct SolveDiagnostics {
+  double assembly_seconds = 0.0;
+  double actual_dynamics_residual = 0.0, artificial_dynamics_residual = 0.0;
+  double collision_constraint_violation = 0.0, jerk_violation = 0.0;
+  std::size_t collision_constraints = 0;
+};
+
 struct ControlReport {
   ControlCommand command;
   Clock::time_point feedback_stamp{}, obstacle_stamp{};
@@ -148,6 +158,13 @@ struct ControlReport {
   std::optional<ReplanRequest> replan;
   std::optional<BicycleState> reference, artificial_reference;
   std::vector<BicycleState> predicted, artificial;
+  std::optional<SolveDiagnostics> solver_diagnostics;
+  double reference_seconds = 0.0;
+  std::size_t uncertified_sweeps = 0, collision_sweeps = 0;
+  std::optional<ObstaclePieceId> sweep_witness;
+  // Rejected prediction saved for node-only comparison outside the control deadline.
+  std::vector<BicycleState> rejected_prediction;
+  bool rejected_prediction_is_artificial = false;
 };
 
 // Call on the dispatch path. A drive must arrive before its scheduled activation

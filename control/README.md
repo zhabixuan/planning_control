@@ -69,3 +69,24 @@ PARKING_ACCEPTANCE_CPU=4 bash control/benchmark/run_acceptance.sh \
 - **扰动组**。前进和倒车分别覆盖 10 cm、20 cm 横向偏置、3°、5° 航向偏置，以及行驶中进入原参考净距范围的局部障碍，各三次。扰动组先核验同挡可行路径，再判定离开冲突区后的三拍回归、整车净距与限时到位。
 - **故障组**。覆盖通道阻断、目标占据、未知边界、横穿障碍、地图版本更新、求解中计划或地图升级、挡位确认缺失与失联、定位或感知陈旧、丢拍、求解预算耗尽、晚到求解，以及初始状态超出可停车集，各三次。软件看门狗按有效期接管丢拍。初始超出可停车集的反例单独记录紧急请求时机和扫掠失守。
 - **复核口径**。使用 100 ms 控制周期和 5 ms 名义仿真步长。整车真值由独立中点车辆模型和独立矩形几何检查给出，接近净距门槛时继续细分。最终度量文件为 `decision.json`，各组均保留逐拍 CSV。真实感知、底盘执行与靶机负载属于实车验收。
+
+## 第 9 节和第 10.3 节诊断复现
+
+`--diagnostics` 记录每拍求解与独立复核统计、障碍见证、观测误差、实际指令，以及从仿真真值重新对齐的冻结参考。原始计划、在线人工参考、车辆真值和命令均可关联到同一试次。
+
+```bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+build/artificial_reference_nmpc_benchmark output/tracking_diag/abc \
+  --suite=perturbation --mode=all --repeat=3 --diagnostics
+build/artificial_reference_nmpc_benchmark output/tracking_diag/near_far \
+  --suite=perturbation --preview=near-far --repeat=2 --diagnostics
+build/artificial_reference_nmpc_benchmark output/tracking_diag/elapsed \
+  --suite=perturbation --preview=elapsed --diagnostics
+python3 control/benchmark/summarize_diagnostics.py output/tracking_diag abc near_far elapsed
+```
+
+`--mode=all` 复用同一份规划运行逐节点 LTV-QP、单轨迹 NMPC 与双轨迹人工参考 NMPC。LTV-QP 使用参考点的局部线性模型、保守固定分离平面和相同的非线性独立发布门禁。近密远疏模板保持 2 s 总预测窗和首个 100 ms 执行周期。
+
+使用 `--plant=delay` 可注入已知 30 ms 命令迟延。`--plant=budget` 另外开启位置、航向和执行误差预算。`--plant=bounded` 再注入确定性观测扰动和执行器限幅。`--plant=estimated` 在同一扰动下启用基于控制输入的预测校正观测器。该观测器属于仿真对照项，真实车载误差界通过实测标定获得。
+
+`--plant=pause` 在 2 s 暂停任务，在 3.5 s 恢复任务，可用同一计划对照进度对齐与仅按时钟推进的参考。

@@ -95,7 +95,15 @@ ctl::Clock::duration Duration(double t) {
 }
 
 void WritePlan(const std::filesystem::path& out_dir, const Task& task, const obca::ParkingPlan& plan,
-               const ctl::PlanContext& context) {
+               const ctl::PlanContext& context, const obca::HybridAStarConfig& search = {}) {
+  auto guide = Open(out_dir / (task.name + "_guide.csv"));
+  guide << "index,x,y,theta,direction\n";
+  for (std::size_t i = 0; i < plan.coarse.path.size(); ++i) {
+    const auto& p = plan.coarse.path[i];
+    guide << i << ',' << p.x << ',' << p.y << ',' << p.theta << ',';
+    if (i < plan.coarse.directions.size()) guide << plan.coarse.directions[i];
+    guide << '\n';
+  }
   auto trace = Open(out_dir / (task.name + "_plan.csv"));
   trace << "index,x,y,theta,v,phi,a,omega,t,gear_switch\n";
   const auto& path = plan.optimized.trajectory;
@@ -115,6 +123,13 @@ void WritePlan(const std::filesystem::path& out_dir, const Task& task, const obc
          << "\nplanning_clearance=" << context.options.minimum_clearance
          << "\ndelivered_candidate=" << plan.delivered_candidate
          << "\ndelivered_attempt=" << plan.delivered_attempt
+         << "\nstart=" << task.start.x << ',' << task.start.y << ',' << task.start.theta
+         << "\ngoal=" << task.goal.x << ',' << task.goal.y << ',' << task.goal.theta
+         << "\nsearch_xy_resolution=" << search.xy_resolution
+         << "\nsearch_heading_resolution=" << search.heading_resolution
+         << "\nsearch_max_expansions=" << search.max_expansions
+         << "\nsearch_expanded=" << plan.coarse.expanded_nodes
+         << "\nsearch_message=" << plan.search_message
          << "\nplanning_success=" << plan.optimized.success
          << "\nreplay_clearance=" << plan.optimized.replay.minimum_clearance_lower_bound
          << "\nplanner_message=" << plan.optimized.message << '\n';
@@ -131,7 +146,8 @@ struct Plant {
   int shifts = 0;
 
   bool run(const ctl::ControlCommand& command, double t, const VehicleParameters& v,
-           double period, const obca::Scene& scene, double required, double& truth_clearance) {
+           double period, const obca::Scene& scene, double required, double& truth_clearance,
+           std::ostream* plant_trace = nullptr) {
     if (command.gear_request != gear) {
       if (std::abs(z.v) > 1e-6 || !held || command.mode == ctl::CommandMode::Drive)
         throw std::runtime_error("gear interlock violated");
@@ -190,6 +206,10 @@ struct Plant {
       truth_clearance = std::min(truth_clearance, lower);
       z = next;
       elapsed += h;
+      if (plant_trace)
+        *plant_trace << t + elapsed << ',' << z.x << ',' << z.y << ',' << z.theta << ',' << z.v
+                     << ',' << z.phi << ',' << static_cast<int>(gear) << ','
+                     << static_cast<int>(command.mode) << '\n';
       if (scene.overlapsVehicle(z.pose(), v)) return false;
     }
     sweep.push_back(sample(z, {}, elapsed));
@@ -200,15 +220,126 @@ struct Plant {
   }
 };
 
+struct PlantProfile {
+  double delay_s = 0.0, position_noise_m = 0.0, heading_noise_rad = 0.0;
+  double position_budget_m = 0.0, heading_budget_rad = 0.0, execution_budget_m = 0.0;
+  bool compensate_pose = false;
+  bool inject_pause = false;
+  double traction_cap = std::numeric_limits<double>::infinity();
+  double steering_rate_cap = std::numeric_limits<double>::infinity();
+
+  ctl::BicycleState feedback(ctl::BicycleState state, double time) const {
+    state.x += position_noise_m * std::sin(9.0 * time);
+    state.y += position_noise_m * std::cos(9.0 * time);
+    state.theta += heading_noise_rad * std::sin(6.0 * time);
+    return state;
+  }
+
+  ctl::ControlCommand saturate(ctl::ControlCommand u) const {
+    if (u.mode == ctl::CommandMode::Drive)
+      u.a_cmd = std::clamp(u.a_cmd, -traction_cap, traction_cap);
+    u.steering_rate = std::clamp(u.steering_rate, -steering_rate_cap, steering_rate_cap);
+    return u;
+  }
+};
+
+// The diagnostic observed-pose variant uses the same raw noisy observations
+// as the bounded plant. Prediction is driven by the commands at the known
+// actuation times, while speed and steering remain directly measured.
+class PoseObserver {
+ public:
+  ctl::BicycleState observe(ctl::BicycleState measured, ctl::Gear gear) {
+    if (predicted_ && gear == gear_) {
+      constexpr double correction = 0.35;
+      measured.x = predicted_->x + correction * (measured.x - predicted_->x);
+      measured.y = predicted_->y + correction * (measured.y - predicted_->y);
+      measured.theta = ctl::detail::Wrap(predicted_->theta +
+          correction * ctl::detail::Wrap(measured.theta - predicted_->theta));
+    }
+    predicted_ = measured;
+    gear_ = gear;
+    return measured;
+  }
+
+  void propagate(const ctl::ControlCommand& command, double step, double wheelbase) {
+    if (!predicted_ || step <= 0.0) return;
+    const auto z = *predicted_;
+    const auto input = ctl::BicycleInput{command.a_cmd, command.steering_rate};
+    if (command.brake_hold && (std::abs(z.v) <= 1e-9 || z.v * input.a < 0.0)) {
+      const double moving = std::abs(z.v) <= 1e-9 ? 0.0 : std::min(step, -z.v / input.a);
+      auto next = ctl::AdvanceBicycle(z, input, moving, wheelbase);
+      if (moving < step) {
+        next.v = 0.0;
+        next.phi += (step - moving) * input.eta;
+      }
+      predicted_ = next;
+    } else {
+      predicted_ = ctl::AdvanceBicycle(z, input, step, wheelbase);
+    }
+  }
+
+ private:
+  ctl::Gear gear_ = ctl::Gear::Neutral;
+  std::optional<ctl::BicycleState> predicted_;
+};
+
+void ConfigurePreview(ctl::TrackingConfig& config, const std::string& preview) {
+  config.coarse_far_preview = preview == "near-far";
+  config.elapsed_reference_for_comparison = preview == "elapsed";
+}
+
+class TruthReference {
+ public:
+  TruthReference(const ctl::PlanContext& context, const obca::ParkingPlan& plan) {
+    const auto limits = ctl::detail::MakeLimits(config_, context);
+    ctl::ObstacleSnapshot snapshot;
+    snapshot.scene = std::make_shared<const obca::Scene>(context.scene);
+    const auto env = ctl::detail::MakeEnvironment(snapshot, limits, config_);
+    segments_ = ctl::detail::BuildReference(plan.optimized.trajectory, plan.optimized.switch_knots,
+                                            config_, limits);
+    for (auto& segment : segments_)
+      ctl::detail::ApplyStopEnvelope(segment, env, limits, config_, ctl::Clock::time_point::max());
+  }
+
+  std::optional<ctl::BicycleState> at(const ctl::BicycleState& truth, ctl::Gear gear,
+                                     std::size_t branch) {
+    if (branch >= segments_.size() || gear != segments_[branch].gear) return {};
+    const bool capture = active_ != branch;
+    if (capture) progress_ = 0.0;
+    const auto& segment = segments_[branch];
+    const auto s = segment.project(truth, progress_, config_, capture);
+    if (!s) return {};
+    active_ = branch;
+    progress_ = *s;
+    return segment.atTime(segment.timeAt(progress_)).state;
+  }
+
+ private:
+  ctl::TrackingConfig config_;
+  std::vector<ctl::detail::Segment> segments_;
+  std::optional<std::size_t> active_;
+  double progress_ = 0.0;
+};
+
 bool Run(const Task& task, const obca::ParkingPlan& plan, const ctl::PlanContext& context,
          const std::filesystem::path& directory, ctl::TrackingConfig config,
          double lateral_offset, bool block, int repeat, std::ostream& metrics,
-         const Scenario* scenario = nullptr) {
+         const Scenario* scenario = nullptr, const PlantProfile& profile = {}, bool export_plant = false) {
+  config.execution_delay = profile.delay_s;
+  config.position_error = profile.position_budget_m;
+  config.heading_error = profile.heading_budget_rad;
+  config.execution_error = profile.execution_budget_m;
   ctl::ParkingTrackingController controller(config);
   const auto accepted = controller.setPlan(plan, context);
   const bool independent_plan = plan.optimized.success && truth_geometry::ClearNativePlan(
       plan.optimized.trajectory, context.vehicle, context.scene, config.physical_clearance);
-  const std::string mode = config.mode == ctl::NmpcMode::SingleTrajectory ? "single" : "dual";
+  const std::string mode = config.mode == ctl::NmpcMode::SingleTrajectory ? "single" :
+      config.mode == ctl::NmpcMode::LtvQp ? "ltv" : "dual";
+  std::optional<std::ofstream> plant_trace;
+  if (export_plant) {
+    plant_trace.emplace(Open(directory / (task.name + "_" + mode + "_plant.csv")));
+    *plant_trace << "t,x,y,theta,v,phi,gear,mode\n";
+  }
   if (!accepted.accepted || !independent_plan) {
     metrics << task.name << ',' << repeat << ',' << mode << ',' << independent_plan << ','
             << (independent_plan ? "control_rejected" : "no_valid_plan")
@@ -219,16 +350,31 @@ bool Run(const Task& task, const obca::ParkingPlan& plan, const ctl::PlanContext
     std::cout << task.name << ' ' << mode << " plan_rejected " << accepted.reason << '\n';
     return false;
   }
+  std::optional<TruthReference> frozen;
+  if (config.collect_diagnostics) frozen.emplace(context, plan);
   auto log = Open(directory / (task.name + "_" + mode + ".csv"));
   log << "t,x,y,theta,v,phi,segment,s,gear,requested_gear,mode,status,source,a,eta,"
          "clearance,ref_x,ref_y,ref_theta,ref_v,art_x,art_y,art_theta,art_v,"
          "solve_ms,verify_ms,total_ms,solver_status,iterations,timeout,clearance_truth,"
-         "brake_confirmed,gear_confirmed,solver_attempted,reason\n";
+         "brake_confirmed,gear_confirmed,solver_attempted,warm_started,reference_ms,assembly_ms,"
+         "dispatch_ms,actual_residual,artificial_residual,geometry_violation,jerk_violation,geometry_rows,"
+         "uncertified,collision_checks,witness_id,rejected_node_gap_m,geometry_required_m,"
+         "obstacle_version,truth_step_clearance_m,applied_a,applied_eta,actuator_saturated,"
+         "feedback_x,feedback_y,feedback_theta,controller_state,truth_nearest_id,node_branch,"
+         "raw_feedback_x,raw_feedback_y,raw_feedback_theta,"
+         "frozen_x,frozen_y,frozen_theta,frozen_v,reason\n";
   Plant plant;
   const auto& start = task.start;
   plant.z = {start.x - lateral_offset * std::sin(start.theta),
       start.y + lateral_offset * std::cos(start.theta), start.theta, start.v, start.phi};
   if (scenario) plant.z.theta += scenario->heading * kPi / 180;
+  if (plant_trace)
+    *plant_trace << "0," << plant.z.x << ',' << plant.z.y << ',' << plant.z.theta << ','
+                 << plant.z.v << ',' << plant.z.phi << ',' << static_cast<int>(plant.gear) << ','
+                 << static_cast<int>(ctl::CommandMode::Hold) << '\n';
+  auto* plant_stream = plant_trace ? &*plant_trace : nullptr;
+  ctl::ControlCommand active;
+  PoseObserver observer;
   const auto epoch = ctl::Clock::now();
   auto live_scene = task.scene;
   std::uint64_t revision = 1;
@@ -242,6 +388,8 @@ bool Run(const Task& task, const obca::ParkingPlan& plan, const ctl::PlanContext
   int recovery_frames = 0;
   bool recovered = false;
   std::optional<double> stationary_at_goal;
+  std::optional<std::string> emergency_reason;
+  int emergency_hold_frames = 0;
   const auto reportPose = [&](const std::optional<ctl::BicycleState>& r) {
     if (r) log << r->x << ',' << r->y << ',' << r->theta << ',' << r->v << ',';
     else log << ",,,,";
@@ -278,6 +426,7 @@ bool Run(const Task& task, const obca::ParkingPlan& plan, const ctl::PlanContext
   for (int tick = 0; tick * config.period <= time_limit; ++tick) {
     const double t = tick * config.period;
     const auto now = epoch + Duration(t);
+    if (profile.inject_pause && (tick == 20 || tick == 35)) controller.setPaused(tick == 20);
     if (block && revision == 1 && t >= 2.0) {
       const auto v = context.vehicle;
       const double boundary = plant.z.x + (v.wheelbase + v.front_overhang) + 0.7;
@@ -293,7 +442,9 @@ bool Run(const Task& task, const obca::ParkingPlan& plan, const ctl::PlanContext
       ++revision;
       intrusion = true;
     }
-    const ctl::VehicleState feedback{plant.z, now, context.frame, plant.gear,
+    const auto raw = profile.feedback(plant.z, t);
+    const auto estimate = profile.compensate_pose ? observer.observe(raw, plant.gear) : raw;
+    const ctl::VehicleState feedback{estimate, now, context.frame, plant.gear,
                                     !plant.change_time, plant.held, true, plant.applied};
     ctl::ObstacleSnapshot snapshot;
     snapshot.scene = live_scene;
@@ -304,9 +455,11 @@ bool Run(const Task& task, const obca::ParkingPlan& plan, const ctl::PlanContext
     snapshot.valid = true;
     const auto r = controller.step(feedback, snapshot, now);
     const auto& u = r.command;
+    const auto dispatch_begin = ctl::Clock::now();
     if (u.mode == ctl::CommandMode::Drive &&
-        (!ctl::CanDispatchDrive(r, feedback, snapshot, context.plan_id, now) || u.activation != now))
+        (!ctl::CanDispatchDrive(r, feedback, snapshot, context.plan_id, now) || u.activation != now + Duration(profile.delay_s)))
       throw std::runtime_error("invalid drive command time or obstacle version");
+    const double dispatch_ms = 1000.0 * ctl::detail::Seconds(ctl::Clock::now() - dispatch_begin);
     const auto z = plant.z;
     brake_frames = plant.held && std::abs(z.v) <= config.stop_speed ? brake_frames + 1 : 0;
     if (u.mode == ctl::CommandMode::Drive) {
@@ -342,19 +495,6 @@ bool Run(const Task& task, const obca::ParkingPlan& plan, const ctl::PlanContext
           throw std::runtime_error("gear change requested outside its planned stop pose");
       }
     }
-    log << t << ',' << z.x << ',' << z.y << ',' << z.theta << ',' << z.v << ',' << z.phi << ','
-        << r.segment << ',' << r.progress << ',' << static_cast<int>(plant.gear) << ','
-        << static_cast<int>(u.gear_request) << ',' << static_cast<int>(u.mode) << ','
-        << static_cast<int>(r.status) << ',' << static_cast<int>(r.source) << ',' << u.a_cmd << ','
-        << u.steering_rate << ',' << r.minimum_clearance << ',';
-    reportPose(r.reference);
-    reportPose(r.artificial_reference);
-    log << 1000 * r.solve_seconds << ',' << 1000 * r.verify_seconds << ',' << 1000 * r.total_seconds
-        << ',' << r.solver_status << ',' << r.solver_iterations << ',' << r.solver_timed_out << ','
-        << truth << ',' << feedback.brake_confirmed << ',' << feedback.gear_confirmed << ','
-        << r.solver_attempted << ',';
-    WriteCsvText(log, r.reason);
-    log << '\n';
     requests += r.solver_attempted;
     timeouts += r.solver_attempted && r.solver_timed_out;
     drives += u.mode == ctl::CommandMode::Drive;
@@ -378,7 +518,66 @@ bool Run(const Task& task, const obca::ParkingPlan& plan, const ctl::PlanContext
       e_speed += speed * speed;
       ++measured;
     }
-    if (!plant.run(u, t, context.vehicle, config.period, *live_scene, config.physical_clearance, truth)) {
+    double step_truth = std::numeric_limits<double>::infinity();
+    const auto applied = profile.saturate(u);
+    const double lead = u.activation > now ? profile.delay_s : 0.0;
+    const bool prefix_clear = lead == 0.0 ||
+        plant.run(active, t, context.vehicle, lead, *live_scene, config.physical_clearance, step_truth, plant_stream);
+    const bool truth_clear = prefix_clear && plant.run(applied, t + lead, context.vehicle,
+        config.period - lead, *live_scene, config.physical_clearance, step_truth, plant_stream);
+    if (profile.compensate_pose) {
+      observer.propagate(active, lead, context.vehicle.wheelbase);
+      observer.propagate(applied, config.period - lead, context.vehicle.wheelbase);
+    }
+    active = applied;
+    truth = std::min(truth, step_truth);
+    log << t << ',' << z.x << ',' << z.y << ',' << z.theta << ',' << z.v << ',' << z.phi << ','
+        << r.segment << ',' << r.progress << ',' << static_cast<int>(feedback.gear) << ','
+        << static_cast<int>(u.gear_request) << ',' << static_cast<int>(u.mode) << ','
+        << static_cast<int>(r.status) << ',' << static_cast<int>(r.source) << ',' << u.a_cmd << ','
+        << u.steering_rate << ',' << r.minimum_clearance << ',';
+    reportPose(r.reference);
+    reportPose(r.artificial_reference);
+    log << 1000 * r.solve_seconds << ',' << 1000 * r.verify_seconds << ',' << 1000 * r.total_seconds
+        << ',' << r.solver_status << ',' << r.solver_iterations << ',' << r.solver_timed_out << ','
+        << truth << ',' << feedback.brake_confirmed << ',' << feedback.gear_confirmed << ','
+        << r.solver_attempted << ',' << r.warm_started << ',' << 1000 * r.reference_seconds << ',';
+    if (r.solver_diagnostics) {
+      const auto& d = *r.solver_diagnostics;
+      log << 1000 * d.assembly_seconds << ',' << dispatch_ms << ',' << d.actual_dynamics_residual
+          << ',' << d.artificial_dynamics_residual << ',' << d.collision_constraint_violation
+          << ',' << d.jerk_violation << ',' << d.collision_constraints;
+    } else log << ',' << dispatch_ms << ",,,,,";
+    log << ',' << r.uncertified_sweeps << ',' << r.collision_sweeps << ',';
+    if (r.sweep_witness) log << r.sweep_witness->obstacle;
+    log << ',';
+    if (!r.rejected_prediction.empty()) {
+      double gap = std::numeric_limits<double>::infinity();
+      for (const auto& state : r.rejected_prediction)
+        gap = std::min(gap, truth_geometry::Clearance(state.pose(), context.vehicle, *live_scene));
+      log << gap;
+    }
+    const auto limits = ctl::detail::MakeLimits(config, context);
+    const double required = config.physical_clearance + config.numerical_margin +
+        config.position_error + config.execution_error + 2.0 * ctl::detail::Radius(limits.vehicle) *
+            std::sin(config.heading_error / 2.0) + snapshot.obstacle_error;
+    const bool saturated = applied.a_cmd != u.a_cmd || applied.steering_rate != u.steering_rate;
+    log << ',' << required << ',' << revision << ',' << step_truth << ',' << applied.a_cmd << ','
+        << applied.steering_rate << ',' << saturated << ',' << feedback.state.x << ',' << feedback.state.y
+        << ',' << feedback.state.theta << ',' << static_cast<int>(r.state) << ',';
+    if (config.collect_diagnostics && !live_scene->obstacles().empty()) {
+      std::size_t nearest = live_scene->obstacles().size();
+      truth_geometry::Clearance(z.pose(), context.vehicle, *live_scene, &nearest);
+      if (nearest < live_scene->obstacles().size()) log << nearest;
+    }
+    log << ',';
+    if (!r.rejected_prediction.empty())
+      log << (r.rejected_prediction_is_artificial ? "artificial" : "actual");
+    log << ',' << raw.x << ',' << raw.y << ',' << raw.theta << ',';
+    reportPose(frozen ? frozen->at(z, feedback.gear, r.segment) : std::nullopt);
+    WriteCsvText(log, r.reason);
+    log << '\n';
+    if (!truth_clear) {
       summary("truth_sweep_failed", t, r.reason);
       return false;
     }
@@ -392,7 +591,20 @@ bool Run(const Task& task, const obca::ParkingPlan& plan, const ctl::PlanContext
       summary("goal", t, r.reason);
       return !block && plant.shifts == static_cast<int>(accepted.gears.size());
     }
-    if (r.status == ctl::ControlStatus::ReplanRequested || r.status == ctl::ControlStatus::Emergency) {
+    if (r.status == ctl::ControlStatus::Emergency && config.collect_diagnostics) {
+      if (!emergency_reason) {
+        emergency_reason = r.reason;
+        controller.setPaused(true);
+      }
+    }
+    if (emergency_reason) {
+      emergency_hold_frames = plant.held && std::abs(plant.z.v) <= config.stop_speed ?
+          emergency_hold_frames + 1 : 0;
+      if (emergency_hold_frames >= 3) {
+        summary("emergency_stopped", t, *emergency_reason);
+        return false;
+      }
+    } else if (r.status == ctl::ControlStatus::ReplanRequested || r.status == ctl::ControlStatus::Emergency) {
       summary(r.status == ctl::ControlStatus::Emergency ? "emergency" : "replan", t, r.reason);
       return block && r.status == ctl::ControlStatus::ReplanRequested && std::abs(plant.z.v) <= config.stop_speed;
     }
@@ -610,7 +822,17 @@ void MetricsHeader(std::ostream& metrics) {
              "goal_heading_deg,final_speed_m_s,reason\n";
 }
 
-int RunSuite(const std::filesystem::path& out, const std::string& suite, int repeats) {
+std::vector<ctl::NmpcMode> Modes(const std::string& mode) {
+  std::vector<ctl::NmpcMode> result;
+  if (mode == "ltv" || mode == "all") result.push_back(ctl::NmpcMode::LtvQp);
+  if (mode == "single" || mode == "both" || mode == "all") result.push_back(ctl::NmpcMode::SingleTrajectory);
+  if (mode == "dual" || mode == "both" || mode == "all") result.push_back(ctl::NmpcMode::ArtificialReference);
+  return result;
+}
+
+int RunSuite(const std::filesystem::path& out, const std::string& suite, int repeats,
+             const std::string& mode, bool diagnostics, const std::string& preview,
+             const PlantProfile& profile) {
   const auto vehicle = WithTpcapCompetitionLimits();
   obca::TrajectoryOptimizerConfig options;
   options.minimum_clearance = 0.055;
@@ -676,7 +898,15 @@ int RunSuite(const std::filesystem::path& out, const std::string& suite, int rep
       const auto dir = out / ("repeat_" + std::to_string(i));
       std::filesystem::create_directories(dir);
       if (suite == "fault") success = RunFault(scenario, task, plan, context, dir, i, metrics) && success;
-      else success = Run(task, plan, context, dir, {}, scenario.offset, false, i, metrics, &scenario) && success;
+      else {
+        for (const auto algorithm : Modes(mode)) {
+          ctl::TrackingConfig config;
+          config.mode = algorithm;
+          config.collect_diagnostics = diagnostics;
+          ConfigurePreview(config, preview);
+          success = Run(task, plan, context, dir, config, scenario.offset, false, i, metrics, &scenario, profile) && success;
+        }
+      }
     }
   }
   return success ? 0 : 1;
@@ -794,15 +1024,20 @@ int AuditFrozenReferences(const std::filesystem::path& directory, const std::vec
 int main(int argc, char** argv) try {
   if (argc < 2 || std::string(argv[1]) == "--help") {
     std::cout << "usage: artificial_reference_nmpc_benchmark OUTPUT_DIR [--mode=dual|single|both]"
-                 " [--offset=METERS] [--block] [--repeat=N] [CASE.csv ...]\n"
+                 " [--offset=METERS] [--block] [--repeat=N] [--diagnostics] [--export-plant] [CASE.csv ...]\n"
+                 "       --search-xy=METERS --search-heading=DEGREES --search-expansions=N\n"
+                 "       --mode=ltv|all --preview=uniform|near-far|elapsed --plant=ideal|delay|budget|bounded|estimated|pause\n"
                  "       artificial_reference_nmpc_benchmark OUTPUT_DIR --suite=perturbation|fault --repeat=3\n";
     return argc < 2 ? 2 : 0;
   }
   const std::filesystem::path out = argv[1];
   std::filesystem::create_directories(out);
-  std::string mode = "dual", suite;
+  std::string mode = "dual", suite, preview = "uniform", plant = "ideal";
   double offset = 0.0;
-  bool block = false, audit = false;
+  bool block = false, audit = false, diagnostics = false, export_plant = false;
+  bool custom_search = false;
+  obca::HybridAStarConfig search;
+
   int repeat = 1;
   std::vector<Task> tasks;
   for (int i = 2; i < argc; ++i) {
@@ -810,23 +1045,58 @@ int main(int argc, char** argv) try {
     if (arg.rfind("--mode=", 0) == 0) mode = arg.substr(7);
     else if (arg.rfind("--offset=", 0) == 0) offset = std::stod(arg.substr(9));
     else if (arg == "--block") block = true;
-    else if (arg == "--audit-frozen-reference") audit = true;
+    else if (arg == "--diagnostics") diagnostics = true;
+    else if (arg == "--export-plant") export_plant = true;
+    else if (arg.rfind("--search-xy=", 0) == 0) {
+      search.xy_resolution = std::stod(arg.substr(12));
+      custom_search = true;
+    } else if (arg.rfind("--search-heading=", 0) == 0) {
+      search.heading_resolution = std::stod(arg.substr(17)) * kPi / 180.0;
+      custom_search = true;
+    } else if (arg.rfind("--search-expansions=", 0) == 0) {
+      const auto value = std::stoll(arg.substr(20));
+      if (value <= 0) throw std::invalid_argument("nonpositive search expansion limit");
+      search.max_expansions = static_cast<std::size_t>(value);
+      custom_search = true;
+    } else if (arg == "--audit-frozen-reference") audit = true;
     else if (arg.rfind("--repeat=", 0) == 0) repeat = std::stoi(arg.substr(9));
     else if (arg.rfind("--suite=", 0) == 0) suite = arg.substr(8);
+    else if (arg.rfind("--preview=", 0) == 0) preview = arg.substr(10);
+    else if (arg.rfind("--plant=", 0) == 0) plant = arg.substr(8);
     else tasks.push_back(ReadCase(arg));
   }
-  if (mode != "dual" && mode != "single" && mode != "both") throw std::invalid_argument("invalid mode");
+  if (Modes(mode).empty()) throw std::invalid_argument("invalid mode");
+  if (preview != "uniform" && preview != "near-far" && preview != "elapsed")
+    throw std::invalid_argument("invalid preview");
+  PlantProfile profile;
+  if (plant == "delay" || plant == "budget" || plant == "bounded" || plant == "estimated")
+    profile.delay_s = 0.03;
+  else if (plant != "ideal" && plant != "pause") throw std::invalid_argument("invalid plant profile");
+  if (plant == "budget" || plant == "bounded" || plant == "estimated") {
+    profile.position_budget_m = 0.010;
+    profile.heading_budget_rad = 0.3 * kPi / 180;
+    profile.execution_budget_m = 0.010;
+  }
+  if (plant == "bounded" || plant == "estimated") {
+    profile.position_noise_m = profile.position_budget_m;
+    profile.heading_noise_rad = profile.heading_budget_rad;
+    profile.traction_cap = 0.65;
+    profile.steering_rate_cap = 0.42;
+  }
+  profile.compensate_pose = plant == "estimated";
+  profile.inject_pause = plant == "pause";
   if (repeat < 1 || repeat > 20) throw std::invalid_argument("invalid repeat count");
   if (!std::isfinite(offset)) throw std::invalid_argument("invalid offset");
   if (audit) {
-    if (tasks.empty() || !suite.empty() || block || offset != 0 || mode != "dual")
+    if (tasks.empty() || !suite.empty() || block || offset != 0 || mode != "dual" || custom_search || export_plant)
       throw std::invalid_argument("the reference audit requires the original CASE.csv arguments");
     return AuditFrozenReferences(out, tasks, repeat);
   }
   if (!suite.empty()) {
     if ((suite != "fault" && suite != "perturbation") || !tasks.empty() || block || offset != 0 ||
-        mode != "dual") throw std::invalid_argument("invalid acceptance suite arguments");
-    return RunSuite(out, suite, repeat);
+        custom_search || export_plant ||
+        (suite == "fault" && (mode != "dual" || plant != "ideal" || preview != "uniform"))) throw std::invalid_argument("invalid acceptance suite arguments");
+    return RunSuite(out, suite, repeat, mode, diagnostics, preview, profile);
   }
   if (tasks.empty()) {
     tasks.push_back(OpenCase("OpenForward", 5));
@@ -835,7 +1105,7 @@ int main(int argc, char** argv) try {
   const auto vehicle = WithTpcapCompetitionLimits();
   obca::TrajectoryOptimizerConfig options;
   options.minimum_clearance = 0.055;
-  const obca::ParkingPlanner planner(vehicle, {}, options);
+  const obca::ParkingPlanner planner(vehicle, search, options);
   auto metrics = Open(out / "metrics.csv");
   MetricsHeader(metrics);
   bool success = true;
@@ -843,15 +1113,16 @@ int main(int argc, char** argv) try {
     const auto plan = planner.plan(*task.scene, task.start, task.goal);
     const ctl::PlanContext context{1, "parking", 1, *task.scene, task.start, task.goal,
         vehicle, options, obca::GuideStrategy::BackendFeedback, "self_h_obca_adaptive", std::nullopt};
-    WritePlan(out, task, plan, context);
+    WritePlan(out, task, plan, context, search);
     for (int i = 1; i <= repeat; ++i) {
       const auto run_dir = repeat == 1 ? out : out / ("repeat_" + std::to_string(i));
       std::filesystem::create_directories(run_dir);
-      ctl::TrackingConfig config;
-      if (mode != "single") success = Run(task, plan, context, run_dir, config, offset, block, i, metrics) && success;
-      if (mode != "dual") {
-        config.mode = ctl::NmpcMode::SingleTrajectory;
-        success = Run(task, plan, context, run_dir, config, offset, block, i, metrics) && success;
+      for (const auto algorithm : Modes(mode)) {
+        ctl::TrackingConfig config;
+        config.mode = algorithm;
+        config.collect_diagnostics = diagnostics;
+        ConfigurePreview(config, preview);
+        success = Run(task, plan, context, run_dir, config, offset, block, i, metrics, nullptr, profile, export_plant) && success;
       }
     }
   }

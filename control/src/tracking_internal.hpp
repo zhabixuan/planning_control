@@ -102,6 +102,7 @@ struct Gate {
 
 struct Certificate {
   bool clear = false;
+  obca::SweepStatus status = obca::SweepStatus::Uncertified;
   double clearance = -std::numeric_limits<double>::infinity();
   std::optional<std::size_t> obstacle;
   BicycleState end;
@@ -132,10 +133,35 @@ struct NmpcResult {
   bool feasible = false, timed_out = false, warm_started = false;
   int status = 0, iterations = 0;
   Branch actual, artificial;
+  std::optional<SolveDiagnostics> diagnostics;
 };
+
+struct PredictionGrid {
+  std::vector<double> times, steps;
+  double step(std::size_t j) const { return steps[j]; }
+  double jerkInterval(std::size_t j) const { return step(j == 0 ? 0 : j - 1); }
+  std::size_t shift(std::size_t j) const {
+    const double time = times[j] + times[1];
+    const auto next = std::upper_bound(times.begin(), times.end(), time + 1e-10);
+    return std::min(static_cast<std::size_t>(next - times.begin() - 1), times.size() - 2);
+  }
+};
+
+inline PredictionGrid MakePredictionGrid(const TrackingConfig& c) {
+  PredictionGrid grid;
+  grid.times.push_back(0.0);
+  for (int i = 0; i < c.horizon; ) {
+    const int stride = c.coarse_far_preview && i >= c.horizon / 2 && i + 2 <= c.horizon ? 2 : 1;
+    grid.steps.push_back(c.period * stride);
+    i += stride;
+    grid.times.push_back(c.period * i);
+  }
+  return grid;
+}
 
 struct NmpcRequest {
   TrackingConfig config;
+  PredictionGrid grid;
   Limits limits;
   Environment env;
   Gear gear;

@@ -95,6 +95,7 @@ Certificate VerifyMotion(const Environment& env, const Limits& limits, BicycleSt
       vehicle, limits.reverse > 0.0 ? std::max(limits.reverse, std::abs(start.v)) : vehicle.max_velocity,
       obca::SteeringReplay::IntegratedSteeringRate, env.required, deadline,
       obca::ReplayValidation::StopAtFirstFailure);
+  if (report.sweep == obca::SweepStatus::Collision) result.status = report.sweep;
   result.end = z;
   result.clearance = report.minimum_clearance_lower_bound;
   if (!report.witnesses.empty() &&
@@ -116,6 +117,7 @@ Certificate VerifyMotion(const Environment& env, const Limits& limits, BicycleSt
     }
   }
   result.clear = Clock::now() < deadline;
+  if (result.clear) result.status = obca::SweepStatus::Clear;
   return result;
 }
 
