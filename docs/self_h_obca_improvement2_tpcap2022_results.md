@@ -6,7 +6,7 @@
 
 Hybrid A* 每个采样点上的档位表示进入该点的运动方向。先跳过零长重复点，再在档位改变处切段，保留真实的短运动段。各段使用非负行驶距离，按档位将速度和加速度转回有符号的车辆状态与控制。位置和航向优先用原运动基元重建，检查整车几何后对贴障碍的插值点使用原采样点作为备选。换挡时的转向过渡由原有的命令转角速率约束处理。
 
-借鉴 TDR-OBCA §III-A 的按档位时间化，以及 DL-IAPS/PJSO §III-B 的常 jerk 积分式，用固定试算时间网格求解凸 QP。QP 计算距离、速度和加速度，并约束区间内的速度。梯形消融采用 TPCKC §IV-A 的分段速度与按时间采样思路。主版本给 IPOPT 加上每段速度符号界、换挡节点零速和原有硬起终状态。局部插点继承所在区间的档位。时间网格失败后，按剩余预算在同一引导上延长时域并重采样，恢复结果仍须通过硬求解和扫掠认证。本次恢复只使用重新时间化，最小侵入松弛没有启用。[TDR-OBCA](../paper/轨迹优化/TDR-OBCA/TDR-OBCA_A_Reliable_Planner_for_Autonomous_Driving_in_Free-Space_Environment.pdf) · [DL-IAPS/PJSO](<../paper/轨迹优化/Autonomous Driving Trajectory Optimization With%0ADual-Loop Iterative Anchoring Path Smoothing and%0APiecewise-Jerk Speed Optimization.pdf>) · [TPCKC](../tpcap2022/first/Fast_Optimization-Based_Trajectory_Planning_With_Cumulative_Key_Constraints_for_Automated_Parking_in_Unstructured_Environments.pdf)
+借鉴 TDR-OBCA §III-A 的按档位时间化，以及 DL-IAPS/PJSO §III-B 的常 jerk 积分式，用固定试算时间网格求解凸 QP。QP 计算距离、速度和加速度，并约束区间内的速度。梯形消融采用 TPCKC §IV-A 的分段速度与按时间采样思路。主版本给 IPOPT 加上每段速度符号界、换挡节点零速和原有硬起终状态。局部插点继承所在区间的档位。时间网格失败后，按剩余预算在同一引导上延长时域并重采样，恢复结果仍须通过硬求解和扫掠认证。本次恢复只使用重新时间化，最小侵入松弛没有启用。[TDR-OBCA](../paper/轨迹优化/TDR-OBCA/TDR-OBCA_A_Reliable_Planner_for_Autonomous_Driving_in_Free-Space_Environment.pdf) · [DL-IAPS/PJSO](../paper/轨迹优化/Autonomous_Driving_Trajectory_Optimization_With_Dual-Loop_Iterative_Anchoring_Path_Smoothing_and_Piecewise-Jerk_Speed_Optimization.pdf) · [TPCKC](../tpcap2022/first/Fast_Optimization-Based_Trajectory_Planning_With_Cumulative_Key_Constraints_for_Automated_Parking_in_Unstructured_Environments.pdf)
 
 ## 逐项验收
 

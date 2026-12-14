@@ -5,8 +5,8 @@
 默认的硬约束自适应规划器在首条引导通过后端求解和连续回放后返回。首条引导失败时，规划器沿原搜索前沿补搜，并在总预算内最多提交三条引导。搜索继续使用二维障碍距离队列，入口附近的辅助队列保留到达挡位与转角档。常规网格难以继续时，局部减小运动基元和位姿格。前端候选通过完整矩形的连续圆弧扫掠认证后才进入后端。 [搜索实现](../planning/self_h_obca/hybrid_a_star/src/hybrid_a_star.cpp) · [规划入口](../planning/self_h_obca/src/parking_planner.cpp)
 
 - Guided Hybrid A* §II-C 提供二维路径引导的依据。Multi-Heuristic Hybrid A* §3 提供并用主队列与辅助队列的依据。这里按距离、朝向差和车身余量辅助排序，保留原二维队列的首搜顺序。 [Guided Hybrid A*](../paper/混合A/A_Guided_Hybrid_A-Based_Path_Planning_Method_for_Autonomous_Driving.pdf) · [Multi-Heuristic Hybrid A*](../paper/混合A/Search-Based_Path_Planning_Algorithm_for_Autonomous_Parking_Multi-Heuristic_Hybrid_A.pdf)
-- 双向 Hybrid A* §II-B/C 提供从目标展开并尝试 Reeds–Shepp 接续的依据。局部反向树和受限的目标侧补搜都按执行顺序重算挡位及转向过渡代价。窄环境 AVP §III-A/B 提供在入口附近细化搜索的依据。 [双向 Hybrid A*](../paper/混合A/Research_on_Automatic_Parking_Path_Planning_Based_on_Bidirectional_Hybrid_A-Star_Algorithm.pdf) · [窄环境 AVP](../paper/轨迹优化/Trajectory_Planning_for_Autonomous_Valet_Parking_.pdf)
-- Distinctive Topologies §3–4 提供分别保留路线类别的依据。实现用代表性凸片射线穿越、瓶颈位置及换挡布局区分候选。时间化失败优先换挡序列不同且能通过短时初值预检的候选。已有扫掠见证时，优先离见证凸片更远、走法不同的候选。 [Distinctive Topologies](../paper/轨迹优化/TEB/Integrated%20online%20trajectory%20planning%20and%20optimization%20in%20distinctive%0Atopologies.pdf)
+- 双向 Hybrid A* §II-B/C 提供从目标展开并尝试 Reeds–Shepp 接续的依据。局部反向树和受限的目标侧补搜都按执行顺序重算挡位及转向过渡代价。窄环境 AVP §III-A/B 提供在入口附近细化搜索的依据。 [双向 Hybrid A*](../paper/混合A/Research_on_Automatic_Parking_Path_Planning_Based_on_Bidirectional_Hybrid_A-Star_Algorithm.pdf) · [窄环境 AVP](../paper/轨迹优化/Trajectory_Planning_for_Autonomous_Valet_Parking.pdf)
+- Distinctive Topologies §3–4 提供分别保留路线类别的依据。实现用代表性凸片射线穿越、瓶颈位置及换挡布局区分候选。时间化失败优先换挡序列不同且能通过短时初值预检的候选。已有扫掠见证时，优先离见证凸片更远、走法不同的候选。 [Distinctive Topologies](../paper/轨迹优化/TEB/Integrated_online_trajectory_planning_and_optimization_in_distinctive_topologies.pdf)
 
 ## 配对设置
 

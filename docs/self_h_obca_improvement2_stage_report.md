@@ -149,7 +149,7 @@ $$
 
 ### 5.1 用纵向 QP 把时间化从整车非线性求解中拆出来
 
-TDR-OBCA §III-A 先将 Hybrid A* 路径按挡位切开，再在各段上优化纵向行驶距离及其时间导数。DL-IAPS/PJSO §III-B 给出了常 jerk 下的三次位置曲线及离散积分关系，并在换挡处要求完全停车。沿一条给定粗路径时间化时，段长、挡位和端点速度都是已知量。把这些量固定后，可以先用只有线性约束的凸 QP 解决「这段路如何起步、推进和停车」，再把具体的转弯形状、障碍距离和停车位姿交给整车 NLP。这样的位置与速度初值来自同一进度函数，便于减少原先独立估计位姿、速度和控制时出现的动力学缺陷。[TDR-OBCA §III-A](../paper/轨迹优化/TDR-OBCA/TDR-OBCA_A_Reliable_Planner_for_Autonomous_Driving_in_Free-Space_Environment.pdf) · [DL-IAPS/PJSO §III-B](../paper/轨迹优化/Autonomous%20Driving%20Trajectory%20Optimization%20With%0ADual-Loop%20Iterative%20Anchoring%20Path%20Smoothing%20and%0APiecewise-Jerk%20Speed%20Optimization.pdf)
+TDR-OBCA §III-A 先将 Hybrid A* 路径按挡位切开，再在各段上优化纵向行驶距离及其时间导数。DL-IAPS/PJSO §III-B 给出了常 jerk 下的三次位置曲线及离散积分关系，并在换挡处要求完全停车。沿一条给定粗路径时间化时，段长、挡位和端点速度都是已知量。把这些量固定后，可以先用只有线性约束的凸 QP 解决「这段路如何起步、推进和停车」，再把具体的转弯形状、障碍距离和停车位姿交给整车 NLP。这样的位置与速度初值来自同一进度函数，便于减少原先独立估计位姿、速度和控制时出现的动力学缺陷。[TDR-OBCA §III-A](../paper/轨迹优化/TDR-OBCA/TDR-OBCA_A_Reliable_Planner_for_Autonomous_Driving_in_Free-Space_Environment.pdf) · [DL-IAPS/PJSO §III-B](../paper/轨迹优化/Autonomous_Driving_Trajectory_Optimization_With_Dual-Loop_Iterative_Anchoring_Path_Smoothing_and_Piecewise-Jerk_Speed_Optimization.pdf)
 
 ### 5.2 用梯形参考判断时长，并保留低成本对照
 
